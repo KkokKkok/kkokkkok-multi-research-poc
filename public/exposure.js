@@ -16,6 +16,41 @@ const layer=L.layerGroup().addTo(map);
 const peopleElement=document.getElementById('people'),personElement=document.getElementById('person');
 let people=[],current=null,selected=null,markers=new Map();
 
+// The search radius after each edit, in two orders of the same edits: the score's own (purple) and
+// the one chosen by the search (green). Log scale, since 300m to 500m matters as much as 1km to 3km;
+// a place the search no longer reaches sits on the top line. A triangle marks a step of the score's
+// order after which the search is narrower than before it.
+function radiusChart(seen){
+  const series=[['점수 기준',seen.byScore.radii,'#5b4fc7'],['범위 기준',seen.bySearch.radii,'#0f766e']];
+  const steps=Math.max(...series.map(([,radii])=>radii.length))-1;
+  const width=600,height=200,left=58,right=14,top=22,bottom=26,low=Math.log(250),high=Math.log(4200);
+  const x=index=>left+(steps?index*(width-left-right)/steps:0),y=radius=>radius===null?top:top+(high-Math.log(Math.min(Math.max(radius,250),3600)))*(height-top-bottom)/(high-low);
+  const grid=[[500,'500m'],[1000,'1km'],[3000,'3km']].map(([radius,label])=>`<line x1="${left}" x2="${width-right}" y1="${y(radius)}" y2="${y(radius)}" stroke="#e3c9a8" stroke-dasharray="3 3"/><text x="${left-6}" y="${y(radius)+4}" font-size="11" text-anchor="end" fill="#6b7280">${label}</text>`).join('')
+    +`<line x1="${left}" x2="${width-right}" y1="${top}" y2="${top}" stroke="#eceef1"/><text x="${left-6}" y="${top+4}" font-size="11" text-anchor="end" fill="#6b7280">닿지 못함</text>`
+    +[['찾아냄',380],['근처까지',720],['동네 수준',1750]].map(([label,radius])=>`<text x="${width-right}" y="${y(radius)+4}" font-size="11" text-anchor="end" fill="#b26a00">${label}</text>`).join('');
+  const said=radius=>radius===null?'닿지 못함':`반경 ${metresKo(radius)}`;
+  const lines=series.map(([name,radii,colour])=>`<polyline fill="none" stroke="${colour}" stroke-width="2" points="${radii.map((radius,index)=>`${x(index)},${y(radius)}`).join(' ')}"/>`
+    +radii.map((radius,index)=>{
+      const narrower=name==='점수 기준'&&index>0&&radius!==null&&(radii[index-1]===null||radius<radii[index-1]);
+      return narrower
+        ?`<path d="M${x(index)} ${y(radius)+7} L${x(index)+7} ${y(radius)-5} L${x(index)-7} ${y(radius)-5}Z" fill="#c2410c"><title>${name} ${index}단계: ${said(radius)} · 앞 단계보다 좁아짐</title></path>`
+        :`<circle cx="${x(index)}" cy="${y(radius)}" r="3.5" fill="${colour}"><title>${name} ${index?`${index}단계`:'원본'}: ${said(radius)}</title></circle>`;
+    }).join('')).join('');
+  const labels=Array.from({length:steps+1},(_,index)=>`<text x="${x(index)}" y="${height-8}" font-size="11" text-anchor="middle" fill="#6b7280">${index?index:'원본'}</text>`).join('');
+  const legend=series.map(([name,,colour],index)=>`<rect x="${left+index*110}" y="4" width="12" height="3" fill="${colour}"/><text x="${left+16+index*110}" y="10" font-size="11" fill="#6b7280">${name} 순서</text>`).join('');
+  return `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="편집 단계별로 가상 공격자가 뒤져야 하는 범위: 점수 기준 순서와 범위 기준 순서">${grid}${lines}${labels}${legend}</svg>`;
+}
+function planSection(person){
+  const seen=person.attacker,score=seen.byScore.radii,search=seen.bySearch;
+  const narrowed=score.map((radius,index)=>index>0&&radius!==null&&(score[index-1]===null||radius<score[index-1])?{index,from:score[index-1],to:radius}:null).filter(Boolean);
+  const last=radii=>radii.at(-1),said=radius=>radius===null?'닿지 못함':`반경 ${metresKo(radius)}`;
+  return `<h2>범위 기준 편집 <span class="small muted">— 같은 편집을, 공격자의 범위가 가장 넓어지는 순서로</span></h2>
+    ${radiusChart(seen)}
+    <p class="small" style="margin:4px 0 0">점수 기준 ${score.length-1}단계 뒤 <b>${said(last(score))}</b>, 범위 기준 ${search.steps.length}단계 뒤 <b>${said(last(search.radii))}</b>.${narrowed.length?` <span style="color:var(--cross)">▼ 점수 기준 순서에서는 ${narrowed.map(item=>`${item.index}단계에서 ${said(item.from)} → ${said(item.to)}`).join(', ')}(으)로 범위가 오히려 좁아져요.</span>`:''}</p>
+    <ol class="edits">${search.steps.map(step=>`<li>${escapeHtml(step.text)}</li>`).join('')}</ol>
+    ${search.steps.length?'':'<p class="muted">범위를 넓히는 편집이 없어요.</p>'}`;
+}
+
 // The virtual attacker (lib/attacker.mjs): where the places given away lead without the registered
 // place, in three states. The row of the state on screen is marked.
 const VERDICT_CLASS={found:'grade-high',near:'grade-caution',area:'grade-low',none:'grade-low'};
@@ -23,7 +58,8 @@ const metresKo=value=>value===null?'—':value>=1000?`${Math.round(value/100)/10
 function attackerSection(person){
   const seen=person.attacker;
   if(!seen)return '';
-  const states=[['all','원래 사진',seen.original],['noHigh','높음 단서가 없을 때',seen.noHigh],['edited','한 장씩 편집한 뒤',seen.edited]];
+  const states=[['all','원래 사진',seen.original],['noHigh','높음 단서가 없을 때',seen.noHigh],['edited','한 장씩 편집한 뒤',seen.edited],
+    ...(seen.byScore?[['byScore',`점수 기준 편집 뒤 (${seen.byScore.radii.length-1}단계)`,seen.byScore.final],['bySearch',`범위 기준 편집 뒤 (${seen.bySearch.steps.length}단계)`,seen.bySearch.final]]:[])];
   const now=mode==='all'?seen.original:seen.noHigh,names=new Map(person.groups.map(group=>[group.id,group.name]));
   return `<h2>가상 공격자 <span class="small muted">— 등록 장소를 모르는 채, 드러난 장소만으로 거꾸로 찾기</span></h2>
     <div class="note ${now.verdict.key==='found'||now.verdict.key==='near'?'attack':'calm'}"><b class="${VERDICT_CLASS[now.verdict.key]}">${now.verdict.ko}</b> · ${now.lines.map(escapeHtml).join(' ')}</div>
@@ -35,6 +71,7 @@ function attackerSection(person){
         <td>${state.candidate?`${state.candidate.rank}순위 · ${metresKo(state.candidate.distanceM)}`:'<span class="muted">후보 없음</span>'}</td></tr>`).join('')}
     </table>
     ${seen.influence.length?`<p class="small" style="margin:8px 0 0">가리면 범위가 가장 넓어지는 곳: ${seen.influence.slice(0,3).map(item=>`<b>${escapeHtml(item.groupId)}</b> ${escapeHtml(names.get(item.groupId)??'')} <span class="muted">(→ ${item.searchRadiusM===null?'닿지 못함':`반경 ${metresKo(item.searchRadiusM)}`})</span>`).join(', ')}</p>`:''}
+    ${mode==='all'&&seen.bySearch?planSection(person):''}
     <p class="small muted" style="margin:6px 0 0">드러난 장소마다 "이 근처에 거점이 있다"는 근거를 주변에 깔고(지점 하나는 그 자리, 몇 곳은 500m, 도시·구는 2.5km 흐리게), 근거가 높은 곳부터 뒤질 때 등록 장소에 닿기까지의 넓이입니다. 좁을수록 위험해요. 지도의 초록 원이 공격자의 후보입니다.${person.place.source==='folder-estimate'?' 지금은 등록 장소도 같은 사진으로 추정한 것이라 실제보다 잘 맞게 나옵니다.':''}</p>`;
 }
 

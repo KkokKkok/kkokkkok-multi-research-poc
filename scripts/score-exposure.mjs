@@ -13,7 +13,7 @@ import { readFileSync,writeFileSync,mkdirSync,existsSync } from 'node:fs';
 import { resolve,dirname } from 'node:path';
 import { fileURLToPath,pathToFileURL } from 'node:url';
 import { STRENGTH,UNIT_KO,score,sentences,suggestEdits,residual,withoutHigh,capOther,applyEdits } from '../lib/exposure-score.mjs';
-import { attack,influenceOf,attackerLines } from '../lib/attacker.mjs';
+import { attack,influenceOf,attackerLines,suggestEditsBySearch,radiusKo } from '../lib/attacker.mjs';
 import { loadPlaces } from '../lib/places.mjs';
 import { metres } from '../lib/kakao.mjs';
 
@@ -130,8 +130,14 @@ for(const place of places.filter(item=>!only||item.folder===only)){
   };
   const attacker={original:seen(groups),noHigh:seen(bare),edited:seen(applyEdits(groups,suggestEdits(groups,{cross:false,maxSteps:50}))),
     influence:influenceOf(score(groups,{cross:true}).groups,place.id,{registered}).slice(0,5)};
+  // Two orders of the same edits, with the search radius after each step: the score's own order
+  // (the edits above) and the order chosen by the search (suggestEditsBySearch).
+  const radiusAfter=steps=>attack(score(applyEdits(groups,steps),{cross:true}).groups,{registered,maxCandidates:0}).places[0].searchRadiusM;
+  const plan=suggestEditsBySearch(groups,{registered,placeId:place.id,maxSteps:50});
+  attacker.byScore={radii:[attacker.original.searchRadiusM,...edits.map((_,index)=>radiusAfter(edits.slice(0,index+1)))],final:seen(applyEdits(groups,edits))};
+  attacker.bySearch={steps:plan,radii:[attacker.original.searchRadiusM,...plan.map(step=>step.radiusAfter)],final:seen(applyEdits(groups,plan))};
   // Positions are kept for the local viewer's map only (private-data, served to this machine).
-  const output={schemaVersion:'exposure-score-v3',createdAt:new Date().toISOString(),person:place.folder,place:{id:place.id,kind:place.kind,kindKo:place.kindKo,name:place.name,source,lat:place.lat,lon:place.lon},
+  const output={schemaVersion:'exposure-score-v4',createdAt:new Date().toISOString(),person:place.folder,place:{id:place.id,kind:place.kind,kindKo:place.kindKo,name:place.name,source,lat:place.lat,lon:place.lon},
     A:result.A,m:result.m,B:result.B,S:result.S,grade:{key:result.grade.key,ko:result.grade.ko,line:result.grade.line},
     withCross:{A:withCross.A,m:withCross.m,B:withCross.B,S:withCross.S,grade:withCross.grade.key},excluded,sentences:lines,edits,residual:left,noHigh,attacker,
     groups:result.groups.map((group,index)=>{
@@ -152,5 +158,9 @@ for(const place of places.filter(item=>!only||item.folder===only)){
   const said=state=>`${state.verdict.ko}${state.searchRadiusM===null?'':` 반경 ${state.searchRadiusM}m`}${state.candidate?` (${state.candidate.rank}순위 후보에서 ${state.candidate.distanceM}m)`:''}`;
   console.log(`  ◎ 가상 공격자: 원래 ${said(attacker.original)} | 높음 단서 없이 ${said(attacker.noHigh)} | 한 장씩 편집 뒤 ${said(attacker.edited)}`);
   if(attacker.influence.length)console.log(`    빼면 가장 넓어지는 곳: ${attacker.influence.slice(0,3).map(item=>`${item.groupId} → ${item.searchRadiusM===null?'찾지 못함':`${item.searchRadiusM}m`}`).join(', ')}`);
+  const trail=radii=>radii.map(radius=>radius===null?'×':radius).join(' → ');
+  console.log(`    점수 기준 편집 ${edits.length}단계: ${trail(attacker.byScore.radii)}`);
+  console.log(`    범위 기준 편집 ${plan.length}단계: ${trail(attacker.bySearch.radii)} (점수 ${score(applyEdits(groups,plan)).S})`);
+  for(const step of plan)console.log(`    ◇ ${step.text}`);
   console.log(`  ▶ 문서 방식 편집 ${left.steps}단계 뒤: 점수 ${left.S}(${left.grade}), 사진 간 조합 포함 ${left.SCross}(${left.gradeCross})${left.reopened.length?` · 다시 드러나는 곳: ${left.reopened.map(group=>`${group.groupId} ${UNIT_KO[Object.keys(STRENGTH).find(unit=>STRENGTH[unit]===group.ownL)]}→${UNIT_KO[Object.keys(STRENGTH).find(unit=>STRENGTH[unit]===group.L)]} (${group.by.map(item=>`사진 ${item.photos.join('·')} ${item.label}`).join('; ')})`).join(' / ')}`:''}`);
 }

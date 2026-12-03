@@ -1,7 +1,8 @@
 // The virtual attacker (lib/attacker.mjs): what the places given away lead to, without the registered place.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { attack,influenceOf,believedOf,attackerLines,UNCERTAINTY_M } from '../lib/attacker.mjs';
+import { attack,influenceOf,believedOf,attackerLines,suggestEditsBySearch,UNCERTAINTY_M } from '../lib/attacker.mjs';
+import { score,suggestEdits,applyEdits } from '../lib/exposure-score.mjs';
 
 const home={id:'home',lat:37.55,lon:126.91},DEG=111195,scale=Math.cos(37.5*Math.PI/180);
 // A spot `north` and `east` metres from home.
@@ -79,4 +80,28 @@ test('influence: the place whose absence widens the search most comes first',()=
   assert.ok(['n','e','s','w'].includes(influence[0].groupId));
   assert.ok(influence[0].widensM>0);
   assert.equal(influence.some(item=>item.groupId==='far'&&item.widensM>influence[0].widensM),false);
+});
+
+// Photos with clues, as the score reads them: a place with a name that can be covered.
+const named=(id,north,east,days=1)=>({id,name:id,centre:at(north,east),distanceM:Math.round(Math.hypot(north,east)),
+  photos:Array.from({length:days},(_,n)=>({id:`${id}-${n}`,index:n+1,day:`2026-11-0${n+1}`,candidates:[{s:1,targets:[`${id}-name`],label:`${id} 간판`,fixed:false}]}))});
+
+test('edits by the search: the place that pins the home down goes first, not the one that scores most',()=>{
+  // Four places around the home and a cafe next to it, seen on five days. The score's own edits
+  // start with the cafe (it is the repeat). For the search the cafe adds nothing: the four around
+  // the home already narrow it further than the cafe does.
+  const groups=[named('n',400,0),named('e',0,400),named('s',-400,0),named('w',0,-400),named('cafe',0,100,5)];
+  assert.equal(suggestEdits(groups)[0].groupId,'cafe');
+  const steps=suggestEditsBySearch(groups,{registered:[home],placeId:'home'});
+  assert.ok(['n','e','s','w'].includes(steps[0].groupId));
+  assert.ok(steps[0].radiusAfter>steps[0].radiusBefore);
+  assert.match(steps[0].text,/뒤져야 하는 범위가 반경 \d+m → 반경 \d+m/);
+  // The search never narrows from one step to the next, and the plan ends past 1km or out of reach.
+  for(const step of steps)assert.ok(step.radiusAfter===null||step.radiusAfter>=step.radiusBefore);
+  const last=steps.at(-1);
+  assert.ok(last.radiusAfter===null||last.radiusAfter>1000);
+  // It gets there in fewer steps than the score's order does.
+  const byScore=suggestEdits(groups,{maxSteps:steps.length-1});
+  const reached=attack(score(applyEdits(groups,byScore),{cross:true}).groups,{registered:[home]}).places[0].searchRadiusM;
+  assert.ok(reached!==null&&reached<=1000);
 });
