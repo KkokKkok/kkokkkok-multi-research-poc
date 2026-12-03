@@ -162,6 +162,24 @@ npm run score    # 사람(폴더)별 점수 → private-data/exposure/<폴더>.j
 - 사진 밖의 정보(학교나 직장을 이미 아는 경우)는 넣지 않았으므로, 실제로 찾을 수 있는 정도의 하한입니다.
 - 불확실 반경(500m, 2.5km)과 판정 구간은 시작값입니다.
 
+## 누적 점수 API
+
+`npm start`로 뜨는 서버(127.0.0.1:3020)에 누적 점수를 계산하는 경로가 있습니다. `npm run score`와 같은 계산을, 호출하는 쪽이 준 사진과 등록 장소로 합니다. 모델이나 지도는 부르지 않습니다.
+
+```
+POST /api/cumulative
+{"place":{"lat":37.5,"lon":127.0},
+ "photos":[{"id":"<단독 분석 기록 id>","lat":37.5,"lon":127.0,"day":"2026-11-10"}]}
+```
+
+- `id`는 분석 서버의 검사 id(또는 연구 저장소의 run id)입니다. 기록은 `KKOK_SERVICE_RUNS`(기본 `C:/KKokKKok/kkokkkok-local/analysis-research/paper/runs`)에서 먼저 찾고, 없으면 연구 저장소에서 찾습니다.
+- 응답: `score`, `grade`, `A`, `B`, `m`, `sentences`(근거 문장), `edits`(보호 편집 단계), `residual`(편집 뒤 다시 드러나는 그룹), `groups`, `excluded`. 좌표는 응답에 넣지 않습니다.
+- `groups[].photos[].clues`: 그룹의 사진마다 위치를 좁히는 단서입니다(`clueId`, `key`, `label`, `text`, `s`, `unit`, `combination`). `s`와 `unit`은 그 사진 안에서 단서가 닿는 가장 좁은 값으로, 단서 혼자의 값이거나 사진 한 장 안의 조합에 든 단서는 그 조합의 값입니다(`combination`에 조합 유형). 같은 글자가 여러 사진에서 읽히면 `key`와 `label`이 같습니다.
+- `priority`: 먼저 보호 편집할 사진입니다(`SBefore`, `SAfter`, `photos[{id, reduction, share}]`, 최대 3장). 사진을 편집하면 영역이 있는 단서가 모두 가려진다고 보고 S를 다시 계산해, 가장 많이 내려가는 조합을 고르고 감점을 Shapley 값으로 나눕니다. 방법은 `lib/priority.mjs` 맨 위에 있고, 백엔드의 임시 계산(`CumulativePriority.java`)과 같습니다. 단서의 `editable`은 영역이 있는지를 말합니다.
+- 사진 간 조합(경고)은 그룹이 이미 분석된 구역(`private-data/zone-analysis`)의 사진과 정확히 같을 때만 들어갑니다. 그 밖의 그룹은 `analysed: false`이고 사진 한 장 안의 단서·조합만으로 계산합니다.
+- 기록이 없는 사진은 `excluded.missing`, 좌표가 없는 사진은 `excluded.noGpsIds`, 규칙 판정이 없는 사진은 `excluded.notJudged`에 적습니다.
+- 계산은 `lib/cumulative.mjs`에 있습니다. 100m 묶기는 완전 연결(모든 쌍 100m 이내)입니다.
+
 ## 파일 하나로 내보내기
 
 ```bash

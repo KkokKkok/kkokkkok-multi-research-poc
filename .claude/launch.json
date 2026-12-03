@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "zone-viewer",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["server.mjs"],
+      "port": 3020
+    },
+    {
+      "name": "zone-viewer-3021",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["server.mjs", "--port", "3021"],
+      "port": 3021
+    }
+  ]
+}

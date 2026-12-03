@@ -5,7 +5,8 @@
 import { createServer } from 'node:http';
 import { readFileSync,existsSync,readdirSync } from 'node:fs';
 import { resolve,dirname,extname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath,pathToFileURL } from 'node:url';
+import { cumulativeApi } from './lib/cumulative.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const lab=resolve(process.env.KKOK_LAB_ROOT||'C:/KKokKKok/KkokKkok-Research-PoC/location-cue-lab');
@@ -14,8 +15,21 @@ const port=Number(portArg>0?process.argv[portArg+1]:process.env.PORT||3020);
 const TYPES={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};
 const send=(response,status,type,body)=>{response.writeHead(status,{'content-type':type,'cache-control':'no-store'});response.end(body);};
 
+// The cumulative score as a call (lib/cumulative.mjs): POST /api/cumulative {place:{lat,lon},photos:[{id,lat,lon,day}]}.
+// Records are looked up in the analysis server's data (KKOK_SERVICE_RUNS) and then in the lab's.
+process.env.KKOK_LEGACY_ROOT||='C:/KKokKKok/KkokKkok-PoC';
+const fromLab=name=>import(pathToFileURL(resolve(lab,'lib',name)).href);
+const serviceRuns=resolve(process.env.KKOK_SERVICE_RUNS||'C:/KKokKKok/kkokkkok-local/analysis-research/paper/runs');
+const cumulative=cumulativeApi({root,runDirs:[serviceRuns,resolve(lab,'private-data/paper/runs')],rules:await fromLab('paper-rules.mjs'),normalizeText:(await fromLab('paper-evidence.mjs')).normalizeText});
+const bodyOf=request=>new Promise((done,fail)=>{let text='';request.on('data',chunk=>{text+=chunk;if(text.length>2e6)fail(Object.assign(new Error('too large'),{code:'bad_request'}));});request.on('end',()=>{try{done(JSON.parse(text));}catch{fail(Object.assign(new Error('not JSON'),{code:'bad_request'}));}});request.on('error',fail);});
+
 createServer((request,response)=>{
   const path=new URL(request.url,'http://localhost').pathname;
+  if(path==='/api/cumulative'){
+    if(request.method!=='POST')return send(response,405,'application/json','{"error":"POST only"}');
+    return void bodyOf(request).then(body=>send(response,200,'application/json; charset=utf-8',JSON.stringify(cumulative(body))))
+      .catch(error=>send(response,error.code==='bad_request'?400:500,'application/json; charset=utf-8',JSON.stringify({error:error.message})));
+  }
   if(path==='/api/zones'){
     const file=resolve(root,'private-data/zones.json');
     return existsSync(file)?send(response,200,'application/json; charset=utf-8',readFileSync(file)):send(response,404,'application/json','{"error":"run `npm run zones` first"}');
