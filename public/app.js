@@ -57,21 +57,59 @@ const stepsLine=combo=>{
   const steps=combo.steps||[],used=steps.filter(step=>!step.skipped),left=steps.filter(step=>step.skipped);
   return `${used.map(step=>`${escapeHtml(step.label)} <b>${step.count}곳</b>`).join(' → ')}${left.length?`<br><small>실제 구역 근처 지도에 없어 뺀 조건: ${left.map(step=>escapeHtml(step.label)).join(', ')}</small>`:''}`;
 };
+// What one photo narrows down to on the map, against all photos together.
+const UNIT_KO={point:'지점 하나',few:'몇 곳 / 동네',city:'도시·구',country:'국가·광역'};
+const REGRADE={map:'지도로 다시 매김',partial:'지도에 없는 구성원이 있어 규칙표 판정 유지'};
+const aloneTogether=item=>item.unitAlone?`${item.ruleUnit&&item.ruleUnit!==item.unitAlone?`<small>규칙표 ${UNIT_KO[item.ruleUnit]} → </small>`:''}`+`${UNIT_KO[item.unitAlone]} → ${item.raised?`<b class="lifted">${UNIT_KO[item.unitTogether]}</b>`:UNIT_KO[item.unitTogether]}${REGRADE[item.regrade]?` <small>(${REGRADE[item.regrade]})</small>`:''}`:'';
+const photoCount=item=>item.count===null?(item.verdict==='none'?'장소 단서 없음':'셀 수 없음'):`<b>${item.count}곳</b> <small>${escapeHtml(item.area.name)}${item.area.assumed?'(가정)':''}${item.count>1&&item.spreadM!=null?' · 퍼짐 '+far(item.spreadM):''}</small>`;
+const far=m=>m>=1000?(m/1000).toFixed(1)+'km':m+'m';
+const spreadLine=n=>n.together>1&&n.spreadM!=null?'<br>남은 곳들은 서로 가장 멀리 <b>'+far(n.spreadM)+'</b> 떨어져 있습니다. '+(n.gathered?'1km 안에 모여 있어 어느 곳을 짚어도 맞힌 것으로 봅니다.':'1km 안에 모여 있지 않아 한 곳으로 보지 않습니다.'):'';
+const narrowingLine=check=>{
+  const n=check.narrowing;
+  if(!n)return '';
+  return `<p class="narrow">${n.bestPhoto?`사진 한 장으로 가장 좁힌 것 <b>${n.bestPhoto.count}곳</b> (사진 ${n.bestPhoto.index}) → 여러 장을 겹치면 <b>${n.together}곳</b>${n.factor>1?` · <b>${n.factor}배</b> 좁혀짐`:' · 줄지 않음'}`:`사진 한 장으로는 셀 수 없음 → 여러 장을 겹치면 <b>${n.together}곳</b>`}${spreadLine(n)}</p>`;
+};
+const conditionsNote=check=>check.conditions?`검색 조건은 ${check.conditions.asks}번 물어 과반이 일치한 것만 썼습니다. 쓴 조건 ${check.conditions.searched}개 중 ${check.conditions.unanimous}개는 모든 답이 같았고, 답이 갈려 쓰지 않은 단서는 ${check.conditions.disagreed}개입니다.${check.conditions.readings!=null?` 사진에서 직접 읽은 글자는 ${check.conditions.readings}개이고 그중 ${check.conditions.readSearched}개가 검색 조건이 됐습니다.${check.conditions.joined.length?` 서로 다른 사진의 조각을 이어 붙인 이름: ${check.conditions.joined.join(', ')}.`:''}`:''}`:'';
 const featureLine=feature=>feature.role==='area'?`<code>${escapeHtml(feature.areaName)}</code> 안에서`:feature.role==='place'?`${escapeHtml(feature.label)}${feature.unsearched?' <small>(모양은 검색 불가)</small>':''}`:'<small>검색 불가</small>';
 // The cumulative analysis of the zone: what its photos give away alone, and what they add together.
 const UNIT={point:'지점 하나',few:'몇 곳 / 동네',city:'도시·구',country:'국가·광역'};
 const UNIT_RISK={point:'high',few:'medium',city:'low',country:'low'};
 const unitTag=unit=>`<span class="risk ${UNIT_RISK[unit]}">${RISK[UNIT_RISK[unit]]}</span> (${UNIT[unit]})`;
+// Where the zone's risk comes from (spread in result.json / map-check.json): the photos that reach the
+// zone's unit alone, and the photos that take it on because they are read with them.
+const basisShort=basis=>!basis?'':basis.kind==='map'?`지도 ${basis.count}곳`:basis.kind==='clue'?'단서 하나'
+  :basis.other?'<span class="model">규칙표 밖 조합 · 모델 판정</span>':`조합 ${basis.combinations.map(combo=>escapeHtml(combo.type)).join('/')}`;
+const basisText=basis=>!basis?'':basis.kind==='map'?`지도에서 <b>${basis.count}곳</b> <small>${escapeHtml(basis.area?.name)}${basis.area?.assumed?'(가정)':''}</small>`
+  :basis.kind==='clue'?`단서 하나로${basis.basis?`: ${escapeHtml(basis.basis)}`:''}`
+  :basis.combinations.map(combo=>`${combo.other?'<span class="model">규칙표 밖 조합(other) · 모델 판정</span>':`조합 <code>${escapeHtml(combo.type)}</code>`} ${escapeHtml(combo.reason)}`).join('<br>');
+const acrossLabel=combo=>escapeHtml(combo.label??`사진 ${combo.photos.join('·')}의 ${combo.other?'규칙표 밖 조합(other)':`조합 ${combo.type}`}`);
+const sourcesCell=spread=>spread.kind==='none'?'없음 <small>(모든 사진이 혼자서도 같은 범위)</small>':spread.sources.map(source=>`사진 ${source.index} <small>(${basisShort(source.basis)})</small>`).join(', ')||(spread.combinations.length?`없음 <small>(사진들에 걸친 조합: ${spread.combinations.map(acrossLabel).join(', ')})</small>`:'없음');
+const receiversCell=spread=>spread.receivers.map(item=>`사진 ${item.index} <small>(${UNIT[item.unitAlone]} → ${UNIT[spread.unit]})</small>`).join(', ')||'없음';
+function spreadBlock(zone,spread){
+  if(!spread)return '';
+  if(spread.kind==='none')return '<p>어느 사진도 혼자일 때보다 더 좁혀지지 않아, 옮겨 가는 위험이 없습니다.</p>';
+  const thumb=(index,caption,tone)=>{const runId=zone.photos.find(photo=>photo.index===index)?.runId;return `<figure class="shot ${tone}"><div><img loading="lazy" src="/photo/${runId}" alt=""></div><figcaption>${caption}</figcaption></figure>`;};
+  return `<div class="spread">
+    <div class="side"><p class="sub">원인 사진 · 혼자서 ${UNIT[spread.unit]}</p>
+      ${spread.sources.map(source=>`<div class="item">${thumb(source.index,`사진 ${source.index}`,'src')}<p class="why">${basisText(source.basis)}</p></div>`).join('')||'<p class="why">혼자서 이 범위에 닿는 사진은 없습니다.</p>'}
+      ${spread.combinations.length?`<p class="why">사진들에 걸친 조합도 같은 범위: ${spread.combinations.map(acrossLabel).join(', ')}</p>`:''}
+      ${spread.modelOnly?'<p class="why"><span class="model">원인 사진의 근거가 모두 규칙표 밖 조합이라 모델 판정에만 기대고 있습니다.</span></p>':''}</div>
+    <div class="arrow">→</div>
+    <div class="side"><p class="sub">옮겨받은 사진 · 같은 구역이라 ${UNIT[spread.unit]}로 읽힘</p>
+      <div class="thumbs">${spread.receivers.map(item=>thumb(item.index,`사진 ${item.index} · 혼자 ${UNIT[item.unitAlone]}`,'rcv')).join('')}</div></div>
+  </div>`;
+}
 function showAnalysis(zone,result,check=null){
   const element=document.getElementById('analysis');
   if(!element||!detailElement.querySelector('h2')?.textContent.includes(zone.id))return;
   if(!result){element.innerHTML='<div class="box"><b>누적 분석</b><p>아직 실행하지 않았습니다.</p></div>';return;}
   const evidence=new Map(result.evidence.map(item=>[item.id,item])),several=result.evidence.filter(item=>item.photos.length>1);
   const name=item=>item.isText?item.texts.map(text=>`<code>${escapeHtml(text)}</code>`).join(' '):escapeHtml(item.key);
+  const spread=check?.spread??result.spread??null;
   element.innerHTML=`<div class="box ${result.raised?'raised':''}">
     <b>누적 분석 · ${unitTag(check?.combinations.length?check.zoneUnitAfter:result.zoneUnit)}</b>
     <p class="statement">${escapeHtml(result.statement)}</p>
-    ${check?.combinations.length?`<div class="mapcheck"><b>지도 확인 (카카오 장소 검색)</b><p class="statement">${escapeHtml(check.statement)}</p>
+    ${check?.combinations.length?`<div class="mapcheck"><b>지도 확인 (카카오 장소 검색)</b><p class="statement">${escapeHtml(check.statement)}</p>${narrowingLine(check)}
       ${check.combinations.map(combo=>`<div class="combo"><b>${PATTERN[combo.kind]||PATTERN.combination}</b> · ${areaName(combo)} · 서로 ${combo.toleranceM}m 안<br>${stepsLine(combo)}${(combo.steps||[]).length?'<br>':''}
         ${combo.count===null?'':`<b>${combo.count}곳</b>${combo.upperBound?' 이하':''} · `}${UNIT[combo.unitBefore]} → <span class="risk ${UNIT_RISK[combo.unitAfter]}">${UNIT[combo.unitAfter]}</span> · ${VERDICT[combo.verdict]}<br><span class="why">${escapeHtml(combo.note)}</span></div>`).join('')}
       <p class="legend"><i style="background:${HERE}"></i>이 구역 <i style="background:${ELSEWHERE}"></i>같은 패턴이 있는 다른 곳</p>
@@ -80,6 +118,8 @@ function showAnalysis(zone,result,check=null){
     <table>
       <tr><th>가장 좁은 단독 단서</th><td>${unitTag(result.clueUnit)}</td></tr>
       <tr><th>가장 드러난 단독 사진</th><td>${unitTag(result.photoUnit)}</td></tr>
+      ${spread?`<tr><th>위험의 원인 사진${check?.spread?' <small>(지도 확인 반영)</small>':''}</th><td>${sourcesCell(spread)}</td></tr>
+      <tr><th>위험을 옮겨받은 사진</th><td>${receiversCell(spread)}</td></tr>`:''}
       <tr><th>단독 분석에서 이미 높음이라 뺀 단서</th><td>${result.photos.map(photo=>`${photo.index}번 ${photo.highClues+photo.inHighCombination}개`).join(' · ')}</td></tr>
       <tr><th>빼고 남은 것의 사진별 위험</th><td>${result.photos.map(photo=>`${photo.index}번 ${RISK[photo.risk]}${photo.combinations.length?' (조합)':''}`).join(' · ')}</td></tr>
       <tr><th>증거</th><td>모은 것 ${result.counts.pool}개 → 고유 ${result.counts.unique}개 (여러 사진에 나온 것 ${several.length}개)</td></tr>
@@ -159,19 +199,29 @@ function showProof(zone,result,check=null){
 
     ${checked?`<h2>4. 지도로 세어 봅니다</h2>
     <p>3의 "몇 곳"은 모델의 추정입니다. 구역에 남은 단서를 지도 검색 조건으로 바꿔(읽힌 체인 이름 포함), 그 조건이 서로 ${checked.toleranceM}m 안에 모여 있는 곳을 카카오 장소 검색으로 전부 찾았습니다. 가장 드문 종류의 장소를 전부 찾은 뒤, 나머지 종류를 드문 것부터 하나씩 겹쳐 남는 곳을 셉니다. 1곳이면 지점 하나(높음), 2~${checked.fewMax}곳이면 몇 곳(중간), 그보다 많으면 도시·구(낮음)입니다.</p>
+    ${checked.perPhoto?`<p>${conditionsNote(checked)}</p>
+    <h3>사진 한 장으로 좁혀지는 곳과, 겹쳤을 때</h3>
+    ${narrowingLine(checked)}
+    <table class="wide"><tr><th>사진</th><th>이 사진의 장소 단서</th><th>지도에서 남는 곳</th><th>혼자 → 구역으로 읽을 때</th></tr>
+    ${checked.perPhoto.map(item=>`<tr><td>${item.index}번${checked.spread?.kind!=='none'&&checked.spread?.sources.some(source=>source.index===item.index)?' <span class="tag src">원인</span>':''}</td><td>${item.labels.map(escapeHtml).join(' + ')||'없음'}</td><td>${photoCount(item)}</td><td>${aloneTogether(item)}</td></tr>`).join('')}
+    ${checked.narrowing?`<tr><td><b>전부 겹침</b></td><td>${escapeHtml((checked.combinations.find(combo=>combo.kind==='places')?.used||[]).join(' + '))}</td><td><b>${checked.narrowing.together}곳</b> <small>${escapeHtml(checked.narrowing.area.name)}${checked.narrowing.area.assumed?'(가정)':''}</small></td><td></td></tr>`:''}</table>
+    <p class="why">사진 한 장은 그 사진에 지역 이름이 없으면 서울 전체에서 셉니다. 여러 장을 겹칠 때는 어느 한 장에라도 지역 이름이 있으면 그 지역 안에서 셉니다.</p>`:''}
     ${checked.combinations.map((combo,number)=>`<div class="combo-card">
       <h3>${PATTERN[combo.kind]||PATTERN.combination} · ${areaName(combo)} · ${VERDICT[combo.verdict]}</h3>
-      <table class="wide"><tr><th>단서</th><th>지도에서 찾은 조건</th><th>지도로 찾지 못한 부분</th></tr>${combo.features.filter(feature=>combo.kind!=='places'||feature.role!=='none').map(feature=>`<tr><td>${label(evidence.get(feature.evidenceId))} · 사진 ${feature.photos.join('·')}</td><td>${feature.role==='area'?`지역: ${escapeHtml(feature.areaName)}`:feature.role==='place'?`${escapeHtml(feature.label)}${feature.brand?` · <b>체인 ${escapeHtml(feature.brand)}</b>`:''} <small>(${escapeHtml([feature.categoryGroup,feature.categoryGroup||feature.brand?null:feature.keyword,...feature.categoryIncludes].filter(Boolean).join(' · '))})</small>`:'없음'}</td><td>${escapeHtml(feature.unsearched||'')}</td></tr>`).join('')}</table>
+      <table class="wide"><tr><th>단서</th><th>지도에서 찾은 조건</th><th>지도로 찾지 못한 부분</th></tr>${combo.features.filter(feature=>combo.kind!=='places'||feature.role!=='none').map(feature=>`<tr><td>${evidence.get(feature.evidenceId)?label(evidence.get(feature.evidenceId)):feature.texts.map(text=>`<code>${escapeHtml(text)}</code>`).join(' ')+' <small>(사진에서 직접 읽음)</small>'} · 사진 ${feature.photos.join('·')}${feature.joined?' <small>(조각을 이어 붙임)</small>':''}</td><td>${feature.role==='area'?`지역: ${escapeHtml(feature.areaName)}`:feature.role==='place'?`${escapeHtml(feature.label)}${feature.brand?` · <b>체인 ${escapeHtml(feature.brand)}</b>`:''} <small>(${escapeHtml([feature.categoryGroup,feature.categoryGroup||feature.brand?null:feature.keyword,...feature.categoryIncludes].filter(Boolean).join(' · '))})</small>`:'없음'}</td><td>${escapeHtml(feature.unsearched||'')}</td></tr>`).join('')}</table>
       <p class="lead ${combo.verdict==='raised'?'raised':''}">${escapeHtml(combo.note)}</p>
       ${combo.candidates.length?`<p class="legend"><i style="background:${HERE}"></i>이 구역: 이 패턴은 여기에 있습니다 <i style="background:${ELSEWHERE}"></i>다른 곳에도 같은 패턴이 있습니다 (원 = ${combo.toleranceM}m)</p>
       <div class="proof-map" data-combo="${number}"></div>
-      <table class="wide"><tr><th>겹친 순서</th><th>조건</th><th>남은 곳</th></tr>${(combo.steps||[]).map((step,index)=>`<tr><td>${index+1}</td><td>${escapeHtml(step.label)}</td><td>${step.skipped?(step.stopped?'호출 한도로 확인하지 않음':'실제 구역 근처 지도에 없어 뺌'):`<b>${step.count}곳</b>`}</td></tr>`).join('')}</table>
+      <table class="wide"><tr><th>겹친 순서</th><th>조건</th><th>남은 곳</th></tr>${(combo.steps||[]).map((step,index)=>`<tr><td>${index+1}</td><td>${escapeHtml(step.label)}</td><td>${step.skipped?(step.stopped?'호출 한도로 확인하지 않음':step.common?'어디에나 있는 종류라 겹치지 않음':'실제 구역 근처 지도에 없어 뺌'):`<b>${step.count}곳</b>`}</td></tr>`).join('')}</table>
       ${combo.count>combo.candidates.length?`<p class="why">후보가 많아 지도와 목록에는 ${combo.candidates.length}곳만 표시합니다.</p>`:''}
       <details><summary>후보 ${combo.count}곳 목록</summary><table>${combo.candidates.map((candidate,index)=>`<tr><td>${index+1}</td><td>${candidate.isTrue?'<b class="risk high">이 구역</b>':'다른 곳'}</td><td>${candidate.places.map(place=>`${escapeHtml(place.name)}${place.near.map(near=>` + ${escapeHtml(near.name)} (${near.distanceM}m)`).join('')}`).join('<br>')}</td></tr>`).join('')}</table></details>`:''}
     </div>`).join('')}`:''}
 
     <h2>${checked?5:4}. 결론</h2>
     ${ladder(marks)}
+    <h3>위험이 옮겨 가는 길${checked?.spread?' (지도 확인 반영)':''}</h3>
+    <p>같은 구역의 사진은 함께 읽힌다고 보므로, 혼자서 가장 좁혀지는 사진의 범위가 나머지 사진에도 매겨집니다.</p>
+    ${spreadBlock(zone,checked?.spread??result.spread)}
     <p class="lead ${result.raised?'raised':''}">${escapeHtml(result.statement)}</p>
     ${checked?`<p class="lead ${checked.raisedAfter?'raised':''}">${escapeHtml(checked.statement)}</p>`:''}
     <p class="foot">조합은 ${result.model?.transport==='handoff'?'대역':escapeHtml(result.model.model)}이 단서 글만 보고 판정했습니다${checked?'. 지도 확인은 장소의 종류와 지역 이름만 셀 수 있고 모양·분위기는 셀 수 없어, 센 개수는 실제로 맞는 곳의 상한입니다':'. 실제 지도 검색으로 확인한 것은 아닙니다'}. 구성 단서보다 좁아지지 않는 조합, 한 사진 안에서 다 보이는 조합은 코드가 걸러 냅니다${result.rejected.length?` (걸러 낸 조합 ${result.rejected.length}개)`:''}.</p>
@@ -226,11 +276,11 @@ fetch('/api/zones').then(response=>response.json()).then(data=>{
     fetch(`/api/analysis/${zone.id}`).then(response=>response.json()).then(result=>{
       if(!result)return;
       const line=document.createElement('span');
-      line.innerHTML=`누적 <span class="risk ${result.zoneRisk}">${RISK[result.zoneRisk]}</span> (${UNIT[result.zoneUnit]})${result.raised?' · <span class="risk high">단독보다 위험해짐</span>':''}`;
+      line.innerHTML=`누적 <span class="risk ${result.zoneRisk}">${RISK[result.zoneRisk]}</span> (${UNIT[result.zoneUnit]})${result.raised?` · <span class="risk high">사진 ${result.perPhoto.filter(photo=>photo.raised).length}장이 혼자보다 위험</span>`:''}`;
       button.querySelector('div').append(document.createElement('br'),line);
       getJson(`/api/map-check/${zone.id}`).then(check=>{
         const counted=(check?.combinations||[]).filter(combo=>combo.count!==null);
-        if(counted.length)line.innerHTML+=`<br>지도 확인 ${counted.map(combo=>`${combo.kind==='places'?'장소 전부':'조합'} ${combo.count}곳`).join(', ')}${check.raisedAfter?' · <span class="risk high">지도로도 더 위험</span>':''}`;
+        if(counted.length)line.innerHTML+=`<br>지도 확인 ${counted.map(combo=>`${combo.kind==='places'?'장소 전부':'조합'} ${combo.count}곳`).join(', ')}${check.raisedAfter?` · <span class="risk high">지도로 보면 사진 ${check.raisedPhotos.length}장이 혼자보다 위험</span>`:''}${check.spread?.kind==='photo'?` · 원인 사진 ${check.spread.sources.map(source=>source.index).join('·')}`:''}`;
       });
     });
   });

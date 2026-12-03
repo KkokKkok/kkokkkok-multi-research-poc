@@ -117,13 +117,15 @@ const photoUnits=photos.map(photo=>{
   const highAlone=photo.run.clues.filter(clue=>rule(clue).risk==='high').length;
   // For the viewer: what was taken out and why, with where it is in the photo.
   const highCombos=ownCombinations(photo.run).filter(combo=>combo.unit==='point');
+  // The narrowest clue left: what the photo rests on when a single clue gets it as far as it goes.
+  const narrowestLeft=left.reduce((a,b)=>a===null||rank(rule(b).unit)<rank(rule(a).unit)?b:a,null);
   const taken=photo.run.clues.map((clue,number)=>({clue,number})).filter(({clue})=>out.has(clue.id)).map(({clue,number})=>{
     const judgement=rule(clue),alone=judgement.risk==='high',key=`${photo.runId}|${clue.id}`,object=objectWhy.get(key)??null,sameAs=object??zoneWide.why.get(key)??null;
     return {clueId:clue.id,number,why:alone?(judgement.raised?'raised':'alone'):object?'object':sameAs?'text':'combination',sameAs,unit:judgement.unit,basis:judgement.basis,texts:clue.textTargets||[],detail:clue.detail,regions:displayRegions(clue).map(shape),
       combinations:highCombos.filter(combo=>combo.clueIds.includes(clue.id)).map(combo=>combo.id)};
   });
   return {index:photo.index,label:photo.label,runId:photo.runId,taken,highCombinations:highCombos.map(combo=>({id:combo.id,type:combo.type,clueIds:combo.clueIds,reason:combo.reason})),
-    highClues:highAlone,inHighCombination:out.size-highAlone,clueUnit:narrowest(left.map(clue=>rule(clue).unit))??'country',unit:narrowest([...left.map(clue=>rule(clue).unit),...combos.map(combo=>combo.unit)])??'country',
+    highClues:highAlone,inHighCombination:out.size-highAlone,narrowestClue:narrowestLeft&&{id:narrowestLeft.id,detail:narrowestLeft.detail,basis:rule(narrowestLeft).basis??null},clueUnit:narrowest(left.map(clue=>rule(clue).unit))??'country',unit:narrowest([...left.map(clue=>rule(clue).unit),...combos.map(combo=>combo.unit)])??'country',
     combinations:combos.map(combo=>({type:combo.type,clueIds:combo.clueIds,unit:combo.unit,reason:combo.reason}))};
 });
 
@@ -155,7 +157,7 @@ const answer=readFileSync(responsePath,'utf8').replace(/^\uFEFF/,''),{combinatio
 const summary=summarize({unique,combinations,photoUnits});
 const result={schemaVersion:'zone-analysis-v1',zone:zoneId,createdAt:new Date().toISOString(),promptSha256,
   model:{transport:answeredBy.transport,model:answeredBy.responseModel??null,effort:answeredBy.requestedReasoningEffort??null,usage:answeredBy.usage??null},answer,counts,
-  photos:photoUnits.map(photo=>({...photo,risk:UNITS[photo.unit].risk})),
+  photos:photoUnits.map(photo=>({...photo,risk:UNITS[photo.unit].risk,unitTogether:summary.zoneUnit,raised:summary.perPhoto.find(item=>item.index===photo.index).raised})),
   evidence:unique.map(item=>({id:item.id,key:item.key,isText:item.isText,texts:item.texts,unit:item.unit,risk:UNITS[item.unit].risk,class:item.class,photos:item.photos,uncertain:item.uncertain,unchecked:item.unchecked,
     members:item.members.map(member=>{
       const run=photos.find(photo=>photo.runId===member.runId).run,rule=ruleFor(run);

@@ -91,3 +91,19 @@ summary{cursor:pointer;color:var(--muted)}
 .legend i:first-child{margin-left:0}
 .see-candidates{border:1px solid var(--line);background:#fff;border-radius:6px;padding:4px 10px;font:inherit;cursor:pointer;margin-bottom:8px}
 .proof-map{height:460px;border:1px solid var(--line);border-radius:8px;margin:8px 0}
+.narrow{color:var(--ink);background:#f6f7f9;border-radius:6px;padding:6px 10px;margin:6px 0}
+.lifted{color:#b42318}
+/* Where the zone's risk comes from: source photos → photos that take it on. */
+.spread{display:flex;gap:12px;align-items:flex-start;margin:8px 0 12px}
+.spread .side{flex:1;min-width:0}
+.spread .arrow{align-self:center;font-size:22px;color:var(--muted)}
+.spread .item{display:flex;gap:8px;align-items:flex-start;margin-bottom:8px}
+.spread .item .shot{width:140px;flex:none}
+.spread .item .why{margin:0}
+.spread .thumbs{display:flex;flex-wrap:wrap;gap:6px}
+.spread .thumbs .shot{width:120px}
+.shot.src div{outline:3px solid var(--high);outline-offset:-3px}
+.shot.rcv div{outline:2px dashed #b42318;outline-offset:-2px}
+.model{color:#9a3412}
+.tag.src{font-size:11px;color:#fff;background:var(--high);border-radius:4px;padding:0 4px}
+@media (max-width:760px){.spread{flex-direction:column}.spread .arrow{align-self:flex-start;transform:rotate(90deg)}}
