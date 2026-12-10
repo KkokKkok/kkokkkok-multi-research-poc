@@ -27,7 +27,7 @@ const SHOPS=[{id:'g1',name:'GS25 가짜1호점',category:'편의점',address:'�
 const fakeKakao=()=>{let calls=0;return {get calls(){return calls;},
   async area(name){calls++;return {name,lat:37.55,lon:127.0,depth:1};},
   async count(kind){calls++;return kind.brand==='GS25'?3:9;},
-  async within(kind){calls++;return kind.brand==='GS25'?SHOPS:[];},
+  async within(kind){calls++;return kind.brand==='GS25'?SHOPS:kind.brand==='스타벅스'?[{id:'s1',name:'스타벅스 가짜점',category:'카페',address:'서울 가구 가동',lat:37.5001,lon:127.0}]:[];},
   async around(kind,place){calls++;return kind.brand==='스타벅스'&&place.id==='g1'?[{id:'s1',name:'스타벅스 가짜점',category:'카페',address:'서울 가구 가동',lat:37.5001,lon:127.0,distanceM:11}]:[];}};};
 
 const roots=[];
@@ -134,4 +134,53 @@ test('the score: a new group is pending in the first answer and carries its comb
   assert.ok(['a','b','far'].includes(sum.alone.photoId));
   assert.equal(sum.afterEdits.together,second.residual.S);assert.equal(sum.afterEdits.together+sum.afterEdits.cross,second.residual.SCross);
   assert.ok(!/"(lat|lon)"/.test(JSON.stringify(second)));
+});
+
+// Kakao with many branches: `pairs` GS25, a kilometre and more apart, each with a 스타벅스 next to it.
+// `asked` counts the calls by kind.
+const manyKakao=pairs=>{
+  const gs=Array.from({length:pairs},(_,i)=>({id:`g${i}`,name:`GS25 가짜${i}호점`,category:'편의점',address:'서울 가구 가동',lat:37.5+i*0.02,lon:127.0}));
+  const sb=gs.map((shop,i)=>({id:`s${i}`,name:`스타벅스 가짜${i}호점`,category:'카페',address:'서울 가구 가동',lat:shop.lat+0.0005,lon:127.0}));
+  const asked={count:0,within:0,around:0};let calls=0;
+  return {asked,get calls(){return calls;},
+    async area(name){calls++;return {name,lat:37.55,lon:127.0,depth:1};},
+    async count(kind){calls++;asked.count++;return kind.brand==='GS25'?gs.length:sb.length+1;},
+    async within(kind){calls++;asked.within++;return kind.brand==='GS25'?gs:sb;},
+    async around(){calls++;asked.around++;return [];}};
+};
+const askWith=spec=>async text=>({text:text.includes('Turn each clue into a search condition')?spec:JUDGEMENT,raw:{responseModel:'stand-in',usage:null}});
+
+test('a further kind is listed once and laid over the places left, not asked for around each of them',async()=>{
+  const store=groupStore(fresh()),api=manyKakao(8);
+  await analyseGroup({ids:['a','b'],centre:CENTRE,store,readRun:id=>RUNS[id],ask:askWith(SPEC),kakaoFor:()=>api,lab});
+  // Both kinds listed once each; no call for any of the eight places.
+  assert.deepEqual(api.asked,{count:2,within:2,around:0});
+  assert.equal(store.read(['a','b'],'map-check.json').combinations[0].count,8);
+});
+
+test('more than a few places in an assumed area: an exact count widens the unit, an upper bound decides nothing',async()=>{
+  const root=fresh(),store=groupStore(root);
+  // Named chains only, nothing left unsearched: eight places in Seoul (assumed) are more than a few anywhere.
+  // status.json is what the queue writes when a group is done.
+  store.save(['a','b'],'status.json',await analyseGroup({ids:['a','b'],centre:CENTRE,store,readRun:id=>RUNS[id],ask:askWith(SPEC),kakaoFor:()=>manyKakao(8),lab}));
+  const exact=store.read(['a','b'],'map-check.json').combinations[0];
+  assert.deepEqual([exact.verdict,exact.count,exact.unitBefore,exact.unitAfter,exact.exact,exact.decided,exact.area.assumed],['lowered',8,'few','city',true,true,true]);
+  // The same count with something about one clue the map could not search: the model's unit stays.
+  const loose=JSON.stringify({clues:JSON.parse(SPEC).clues.map((clue,i)=>i?clue:{...clue,unsearched:'간판 옆 벽화'})});
+  const twins={x:{...RUNS.a,id:'x'},y:{...RUNS.b,id:'y'}};
+  store.save(['x','y'],'status.json',await analyseGroup({ids:['x','y'],centre:CENTRE,store,readRun:id=>twins[id],ask:askWith(loose),kakaoFor:()=>manyKakao(8),lab}));
+  const bound=store.read(['x','y'],'map-check.json').combinations[0];
+  assert.deepEqual([bound.verdict,bound.count,bound.unitAfter,bound.exact,bound.decided],['kept',8,'few',false,false]);
+
+  // In the score: the widened unit is the map's; the undecided one is the model's, with the count beside it.
+  const directory=join(root,'runs');mkdirSync(directory);
+  for(const record of [...Object.values(RUNS),...Object.values(twins)])writeFileSync(join(directory,`${record.id}.json`),JSON.stringify(record));
+  const worker=groupWorker({store,analyse:async()=>{throw new Error('already analysed');}});
+  const score=cumulativeApi({root,runDirs:[directory],normalizeText,groupAnalysis:worker,rules:{ruleOf:lab.ruleOf,allCombinations:()=>[],RULE_CLASSES:{chain:'체인'}}});
+  const crossOf=ids=>score({place:{lat:37.5,lon:127.0},photos:ids.map((id,i)=>({id,lat:37.5,lon:127.0,day:`2026-01-0${i+1}`}))}).groups[0].cross[0];
+  const widened=crossOf(['a','b']),held=crossOf(['x','y']);
+  assert.deepEqual([widened.unit,widened.unitSource,widened.map.count,widened.map.decided,widened.map.areaAssumed],['city','map',8,true,true]);
+  assert.deepEqual([held.unit,held.unitSource,held.map.count,held.map.decided],['few','model',8,false]);
+  assert.deepEqual(widened.map.steps.map(step=>[step.count,step.skipped]),[[8,false],[8,false]]);
+  assert.ok(!/"(lat|lon)"/.test(JSON.stringify([widened,held]))&&!JSON.stringify([widened,held]).includes('호점'));
 });
