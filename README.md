@@ -257,6 +257,30 @@ POST /api/cumulative
 - **끄기**: `KKOK_PERSON_CHECK=off`. Claude 키가 없으면 `unavailable`입니다.
 - **아직 하지 않은 것**: 실제 모델로 이 경로를 끝까지 돌려 보지 못했습니다(연구 때 받은 답을 다시 넣어 확인: `scripts/check-person.mjs --replay`). 백엔드는 사진의 최근 보호 편집이 가린 단서를 `edited`로 보내고 `personCheck`를 받아 실행 결과에 넣습니다(2026-12-08, 가짜 점수 서버로 확인. 보고서의 작업 6-2). 앱은 아직 `personCheck`를 읽지 않습니다.
 
+## 프랜차이즈 조합 API
+
+프랜차이즈 이름 묶음을 받아 지도에서 세고, 그 조합이 장소를 얼마나 좁히는지 돌려줍니다(`lib/franchise-estimate.mjs`). 사진, 모델, 좌표는 쓰지 않습니다. 카카오에 나가는 것은 지역 이름과 프랜차이즈 이름뿐입니다. 누적 점수 API와 달리 요청이 기다리는 동안 카카오를 부르므로 응답에 시간이 걸립니다(체인 3개, 서울 전체: 228회 호출, 약 10초. 2026-12-10).
+
+```
+POST /api/franchise-estimate
+{"area":"서울 마포구",
+ "places":[{"name":"집 근처","franchises":["BHC","투썸플레이스","GS25"]},
+           {"name":"회사 근처","franchises":["올리브영","스타벅스"]}],
+ "candidates":false}
+```
+
+- `area`(없어도 됨): 찾을 범위입니다. 없으면 서울 전체에서 찾고 응답에 `area.assumed: true`로 적습니다. 지도가 모르는 이름이면 404(`area_not_found`)입니다.
+- `places`: 장소마다 그곳에 함께 있는 프랜차이즈 이름입니다(장소 10곳, 장소당 6개까지). 같은 장소의 프랜차이즈는 서로 200m 안에 있다고 봅니다.
+- `places[].franchises`(응답): 체인마다 범위 안에서 지도가 알려 준 수(`total`, 이름 거르기 전)와 실제 매장 수(`stores`), 상태(`listed`, `too_many`, `absent`, `budget`)입니다.
+- `places[].combinations`: 그 장소의 체인 2개 이상으로 만들 수 있는 모든 조합마다, 조합의 체인이 전부 모여 있는 곳의 수(`count`)와 단위(`unit`: 1곳 `point`, 5곳까지 `few`, 그보다 많으면 `city`)입니다.
+  - 범위 안에 1,000곳이 넘는 체인(`too_many`)은 전부 받지 않고, 나머지 체인으로 남은 곳이 60곳 이하일 때 그 주변에서만 찾습니다. 60곳이 넘으면 세지 않고(`status: unchecked`) 그 체인을 뺀 개수를 `atMost`에 적습니다.
+  - 범위 안에 매장이 없는 체인이 든 조합은 0곳입니다(`status: absent`). 지도가 이름을 다르게 적는 경우일 수 있습니다.
+- `places[].candidates`: 추정에 쓰는 후보입니다(후보 줄이기의 방식). 체인 하나가 옆에 없는 곳은 버리지 않고 절반으로 깎습니다. `count`는 후보 수, `complete`는 하나도 빠지지 않은 후보 수입니다.
+- `estimate`: 장소들의 후보를 겹쳐(한 사람의 장소는 몇 km 안에 모여 있다고 보고) 가장 잘 맞는 지역이 몇 곳인지(`regions`), 넓이를 반경으로 바꾼 값(`radiusM`), 판정(`verdict`: `found` 500m, `near` 1km, `area` 3km, `none`)입니다.
+- `candidates: true`를 보내면 후보의 좌표(`places[].candidates.spots`, 50곳까지)와 남은 지역의 중심(`estimate.centres`)이 실립니다. 기본은 싣지 않습니다.
+- 카카오 호출은 요청당 600회(`KKOK_FRANCHISE_KAKAO_MAX`)까지이고, 하루 상한을 사진 묶음 분석과 함께 씁니다. 상한에 닿으면 세지 못한 것만 `budget`으로 적고 `exhausted: true`로 답합니다. 하루 상한을 다 썼으면 429(`kakao_budget`), 카카오 키가 없으면 503(`no_kakao_key`)입니다.
+- 학교, 옷가게 같은 장소의 종류는 아직 받지 않습니다(이름만).
+
 ## 파일 하나로 내보내기
 
 ```bash

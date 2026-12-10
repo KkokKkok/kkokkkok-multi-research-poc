@@ -11,6 +11,7 @@ import { groupStore,groupWorker,analyseGroup,LIMITS } from './lib/group-analysis
 import { personStore,personWorker,checkPerson,CHECK_LIMITS } from './lib/person-check.mjs';
 import { toolsOf } from './lib/answer-place.mjs';
 import { kakao } from './lib/kakao.mjs';
+import { readRequest,estimateFranchises,ESTIMATE_LIMITS } from './lib/franchise-estimate.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const lab=resolve(process.env.KKOK_LAB_ROOT||'C:/KKokKKok/KkokKkok-Research-PoC/location-cue-lab');
@@ -81,6 +82,23 @@ const personCheck=personWorker({store:persons,available:checkReady,lab:checkLab,
   check:task=>checkPerson({...task,store:persons,readRun,ensureEvidence,ask:askWith('locator'),lab:checkLab,limits:checkLimits,usage:{used:day=>groups.kakaoUsed(day),add:(day,calls)=>groups.addKakao(day,calls)},
     toolsFor:budget=>{let api=null;const kit=toolsOf({naverGeocode,isBlocking,api:()=>api??=kakao(process.env,{budget}),llm:askWith('rules')});return {...kit,calls:()=>api?.calls??0};}})});
 const cumulative=cumulativeApi({root,runDirs,rules,normalizeText,groupAnalysis,personCheck});
+// Franchise names counted on the map (lib/franchise-estimate.mjs): POST /api/franchise-estimate
+// {area?, places:[{name?, franchises:[...]}], candidates?}. Unlike the cumulative score this asks
+// Kakao while the request waits, so an answer can take a while. No photo, no model, no position.
+//   KKOK_FRANCHISE_KAKAO_MAX   Kakao calls for one request, default 600; the day's limit is shared
+//                              with the group analysis (KKOK_KAKAO_DAY_MAX)
+const estimateLimits={...ESTIMATE_LIMITS,kakaoMax:numberOf('KKOK_FRANCHISE_KAKAO_MAX',ESTIMATE_LIMITS.kakaoMax)||ESTIMATE_LIMITS.kakaoMax};
+const coded=(code,message)=>Object.assign(new Error(message),{code});
+async function franchiseEstimate(body){
+  const request=readRequest(body,estimateLimits);
+  if(!hasKakao)throw coded('no_kakao_key','KAKAO_REST_API_KEY is not set');
+  const day=new Date().toISOString().slice(0,10),budget=Math.min(estimateLimits.kakaoMax,limits.kakaoDayMax-groups.kakaoUsed(day));
+  if(budget<=0)throw coded('kakao_budget','the day\'s Kakao calls are used up');
+  const api=kakao(process.env,{budget});
+  try{return await estimateFranchises({request,api,limits:estimateLimits});}
+  finally{if(api.calls)groups.addKakao(day,api.calls);console.log(JSON.stringify({at:new Date().toISOString(),estimate:'franchise',places:request.places.length,kakao:api.calls}));}
+}
+const STATUS_OF={bad_request:400,area_not_found:404,kakao_budget:429,no_kakao_key:503,kakao_failed:502};
 const bodyOf=request=>new Promise((done,fail)=>{let text='';request.on('data',chunk=>{text+=chunk;if(text.length>2e6)fail(Object.assign(new Error('too large'),{code:'bad_request'}));});request.on('end',()=>{try{done(JSON.parse(text));}catch{fail(Object.assign(new Error('not JSON'),{code:'bad_request'}));}});request.on('error',fail);});
 
 createServer((request,response)=>{
@@ -89,6 +107,11 @@ createServer((request,response)=>{
     if(request.method!=='POST')return send(response,405,'application/json','{"error":"POST only"}');
     return void bodyOf(request).then(body=>send(response,200,'application/json; charset=utf-8',JSON.stringify(cumulative(body))))
       .catch(error=>send(response,error.code==='bad_request'?400:500,'application/json; charset=utf-8',JSON.stringify({error:error.message})));
+  }
+  if(path==='/api/franchise-estimate'){
+    if(request.method!=='POST')return send(response,405,'application/json','{"error":"POST only"}');
+    return void bodyOf(request).then(franchiseEstimate).then(result=>send(response,200,'application/json; charset=utf-8',JSON.stringify(result)))
+      .catch(error=>send(response,STATUS_OF[error.code]??500,'application/json; charset=utf-8',JSON.stringify({error:error.code??'failed',message:STATUS_OF[error.code]?error.message:'failed'})));
   }
   if(path==='/api/zones'){
     const file=resolve(root,'private-data/zones.json');
