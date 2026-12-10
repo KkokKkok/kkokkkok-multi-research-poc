@@ -1,0 +1,137 @@
+// lib/group-analysis.mjs with synthetic records, a stand-in for the model and for Kakao Local.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,rmSync,statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { groupStore,groupWorker,analyseGroup,groupKey,LIMITS } from '../lib/group-analysis.mjs';
+import { cumulativeApi } from '../lib/cumulative.mjs';
+import { kakao } from '../lib/kakao.mjs';
+
+const RISK={point:'high',few:'medium',city:'low',country:'low'};
+const normalizeText=text=>String(text).toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
+const lab={ruleOf:clue=>({unit:clue.unit,class:clue.class,risk:RISK[clue.unit]}),sameText:(a,b)=>normalizeText(a)===normalizeText(b),normalizeText};
+// One clue that names a chain, with its evidence record.
+const chainPhoto=(id,name,extra={})=>({id,rules:{},clues:[{id:'clue-0',unit:'city',class:'chain',detail:`"${name}" 간판`,textTargets:[name],regions:[{}]}],
+  evidence:[{id:'ev-0',key:`text|${normalizeText(name)}`,subject:'storefront',aspect:'text',text:name,clueIds:['clue-0'],regionIds:[]}],...extra});
+const RUNS={a:chainPhoto('a','GS25'),b:chainPhoto('b','스타벅스'),c:chainPhoto('c','GS25')};
+const JUDGEMENT='{"combinations":[{"type":"A1","evidenceIds":["E1","E2"],"unit":"few","reason":"편의점 체인과 카페 체인이 함께 있는 곳은 몇 곳으로 줄어듦"}]}';
+const SPEC=JSON.stringify({clues:[
+  {id:'E1@1',role:'place',label:'GS25 편의점',brand:'GS25',categoryGroup:'CS2',categoryIncludes:[],keyword:'편의점'},
+  {id:'E2@2',role:'place',label:'스타벅스',brand:'스타벅스',categoryGroup:'CE7',categoryIncludes:[],keyword:'카페'}]});
+// The model: the judgement prompt gets JUDGEMENT, the search-condition prompt SPEC. `asked` counts both.
+const model=()=>{const asked={judgement:0,spec:0};return {asked,ask:async text=>{const spec=text.includes('Turn each clue into a search condition');asked[spec?'spec':'judgement']++;return {text:spec?SPEC:JUDGEMENT,raw:{responseModel:'stand-in',usage:null}};}};};
+// Kakao: three GS25 in the area, far apart; only the one at the photos' position has a 스타벅스 next to it.
+const CENTRE={lat:37.5,lon:127.0};
+const SHOPS=[{id:'g1',name:'GS25 가짜1호점',category:'편의점',address:'서울 가구 가동',lat:37.5,lon:127.0},{id:'g2',name:'GS25 가짜2호점',category:'편의점',address:'서울 나구 나동',lat:37.56,lon:127.0},{id:'g3',name:'GS25 가짜3호점',category:'편의점',address:'서울 다구 다동',lat:37.62,lon:127.0}];
+const fakeKakao=()=>{let calls=0;return {get calls(){return calls;},
+  async area(name){calls++;return {name,lat:37.55,lon:127.0,depth:1};},
+  async count(kind){calls++;return kind.brand==='GS25'?3:9;},
+  async within(kind){calls++;return kind.brand==='GS25'?SHOPS:[];},
+  async around(kind,place){calls++;return kind.brand==='스타벅스'&&place.id==='g1'?[{id:'s1',name:'스타벅스 가짜점',category:'카페',address:'서울 가구 가동',lat:37.5001,lon:127.0,distanceM:11}]:[];}};};
+
+const roots=[];
+const fresh=()=>{const root=mkdtempSync(join(tmpdir(),'kkok-group-'));roots.push(root);return root;};
+test.after(()=>{for(const root of roots)rmSync(root,{recursive:true,force:true});});
+const files=directory=>readdirSync(directory).flatMap(name=>{const path=join(directory,name);return statSync(path).isDirectory()?files(path):[path];});
+
+test('a group is judged once, its combination counted on the map, and nothing kept says where it is',async()=>{
+  const root=fresh(),store=groupStore(root),{ask,asked}=model();
+  const status=await analyseGroup({ids:['b','a'],centre:CENTRE,store,readRun:id=>RUNS[id],ask,kakaoFor:()=>fakeKakao(),lab});
+  assert.deepEqual([status.state,status.combinations,status.map],['done',1,'checked']);
+  assert.deepEqual(asked,{judgement:1,spec:LIMITS.specAsks});
+  const result=store.read(['a','b'],'result.json'),check=store.read(['a','b'],'map-check.json');
+  assert.deepEqual(result.ids,['a','b']);
+  assert.deepEqual(result.combinations.map(combo=>[combo.type,combo.unit,combo.photos]),[['A1','few',[1,2]]]);
+  // One place has both chains: the map makes it a point.
+  assert.deepEqual(check.combinations.map(combo=>[combo.verdict,combo.count,combo.unitBefore,combo.unitAfter]),[['raised',1,'few','point']]);
+  const kept=files(store.base).map(path=>readFileSync(path,'utf8')).join('\n');
+  assert.ok(!/"(lat|lon)"/.test(kept)&&!kept.includes('가짜1호점')&&!kept.includes('37.5'));
+});
+
+test('the same prompt is not asked twice, and a group with nothing to combine is not asked at all',async()=>{
+  const root=fresh(),store=groupStore(root),first=model();
+  await analyseGroup({ids:['a','b'],centre:CENTRE,store,readRun:id=>RUNS[id],ask:first.ask,kakaoFor:null,lab});
+  // Other record ids, the same clues: the judgement kept for the prompt answers.
+  const twins={x:{...RUNS.a,id:'x'},y:{...RUNS.b,id:'y'}},second=model();
+  const status=await analyseGroup({ids:['x','y'],centre:CENTRE,store,readRun:id=>twins[id],ask:second.ask,kakaoFor:null,lab});
+  assert.equal(second.asked.judgement,0);
+  assert.deepEqual([status.combinations,status.map,store.read(['x','y'],'result.json').model.reused],[1,'no_key',true]);
+  // a and c show the same sign: one piece of evidence, nothing to combine.
+  const third=model(),same=await analyseGroup({ids:['a','c'],centre:CENTRE,store,readRun:id=>RUNS[id],ask:third.ask,kakaoFor:()=>fakeKakao(),lab});
+  assert.deepEqual([third.asked.judgement,same.combinations,same.map],[0,0,'not_needed']);
+});
+
+test('the Kakao budget stops the count and the combination keeps the model\'s unit',async()=>{
+  const root=fresh(),store=groupStore(root),{ask}=model();
+  let sent=0;
+  const fetcher=async url=>{sent++;const path=new URL(url).pathname;
+    return {ok:true,json:async()=>path.endsWith('address.json')?{documents:[{address_type:'REGION',address_name:'서울',x:'127.0',y:'37.55',address:{region_2depth_name:'',region_3depth_name:''}}]}:{meta:{total_count:3,is_end:true},documents:[]}};};
+  const status=await analyseGroup({ids:['a','b'],centre:CENTRE,store,readRun:id=>RUNS[id],ask,kakaoFor:budget=>kakao({KAKAO_REST_API_KEY:'k'},{budget,fetcher}),lab,limits:{...LIMITS,kakaoGroupMax:2}});
+  assert.equal(sent,2);
+  assert.equal(status.map,'budget');
+  const check=store.read(['a','b'],'map-check.json');
+  assert.deepEqual([check.exhausted,check.kakaoCalls,check.combinations[0].verdict,check.combinations[0].unitAfter],[true,2,'budget','few']);
+  assert.equal(store.kakaoUsed(new Date().toISOString().slice(0,10)),2);
+  // The day's budget is used up as well: the next group is not counted at all.
+  const next=await analyseGroup({ids:['a','b'],centre:CENTRE,store,readRun:id=>RUNS[id],ask,kakaoFor:budget=>kakao({KAKAO_REST_API_KEY:'k'},{budget,fetcher}),lab,limits:{...LIMITS,kakaoDayMax:2}});
+  assert.deepEqual([next.map,sent],['budget',2]);
+});
+
+test('a record without evidence is given it first; one that cannot be is a failure with a code',async()=>{
+  const root=fresh(),store=groupStore(root),{ask}=model(),bare={...RUNS.a,evidence:undefined};
+  const filled=[];
+  const status=await analyseGroup({ids:['a','b'],centre:CENTRE,store,readRun:id=>id==='a'?bare:RUNS[id],ensureEvidence:async id=>{filled.push(id);return RUNS[id];},ask,kakaoFor:null,lab});
+  assert.deepEqual([filled,status.combinations,status.calls.model],[['a'],1,2]);
+  await assert.rejects(analyseGroup({ids:['a','b'],centre:CENTRE,store,readRun:id=>id==='a'?bare:RUNS[id],ask,kakaoFor:null,lab}),{groupCode:'no_evidence'});
+  await assert.rejects(analyseGroup({ids:['a','zz'],centre:CENTRE,store,readRun:id=>RUNS[id],ask,kakaoFor:null,lab}),{groupCode:'record_missing'});
+  await assert.rejects(analyseGroup({ids:['a','b'],centre:CENTRE,store,readRun:id=>({...RUNS[id],service:{state:'processing'}}),ask,kakaoFor:null,lab}),{groupCode:'record_not_finished'});
+});
+
+test('the queue: pending until analysed, a failure is not retried at once, no credential asks nothing',async()=>{
+  const root=fresh(),store=groupStore(root);
+  let clock=Date.parse('2026-01-01T00:00:00Z'),attempts=0,fail=true;
+  const worker=groupWorker({store,now:()=>clock,analyse:async()=>{attempts++;if(fail)throw Object.assign(new Error('x'),{groupCode:'no_model'});return {state:'done',combinations:0,map:'not_needed',calls:{model:0,kakao:0}};}});
+  assert.equal(worker.request({ids:['a','b'],centre:CENTRE}),'pending');
+  assert.equal(worker.request({ids:['b','a'],centre:CENTRE}),'pending');
+  await worker.idle();
+  assert.equal(attempts,1);
+  assert.deepEqual(worker.lookup(['a','b']),{state:'failed',code:'no_model'});
+  assert.equal(worker.request({ids:['a','b'],centre:CENTRE}),'failed');
+  clock+=LIMITS.retryMs+1;fail=false;
+  assert.equal(worker.request({ids:['a','b'],centre:CENTRE}),'pending');
+  await worker.idle();
+  // A done status without its result is not an analysis: it is asked for again.
+  assert.deepEqual([attempts,worker.lookup(['a','b']).state],[2,'pending']);
+  const off=groupWorker({store:groupStore(fresh()),available:false,analyse:async()=>{throw new Error('never');}});
+  assert.equal(off.request({ids:['a','b'],centre:CENTRE}),'unavailable');
+  assert.equal(groupKey(['b','a']),groupKey(['a','b']));
+});
+
+test('the score: a new group is pending in the first answer and carries its combination in the next',async()=>{
+  const root=fresh(),store=groupStore(root),{ask}=model();
+  const records={...RUNS,far:chainPhoto('far','올리브영')};
+  const worker=groupWorker({store,analyse:job=>analyseGroup({...job,store,readRun:id=>records[id],ask,kakaoFor:()=>fakeKakao(),lab})});
+  // cumulativeApi reads records from files.
+  const directory=join(root,'runs');mkdirSync(directory);
+  for(const record of Object.values(records))writeFileSync(join(directory,`${record.id}.json`),JSON.stringify(record));
+  const score=cumulativeApi({root,runDirs:[directory],normalizeText,groupAnalysis:worker,rules:{ruleOf:lab.ruleOf,allCombinations:()=>[],RULE_CLASSES:{chain:'체인'}}});
+  const body={place:{lat:37.5,lon:127.0},photos:[{id:'far',lat:37.6,lon:127.0,day:'2026-01-01'},{id:'b',lat:37.50001,lon:127.0,day:'2026-01-02'},{id:'a',lat:37.5,lon:127.0,day:'2026-01-03'}]};
+  const first=score(body),group=first.groups.find(item=>item.photoIds.includes('a'));
+  assert.deepEqual([group.crossStatus,group.analysed,group.cross.length],['pending',false,0]);
+  assert.equal(first.groups.find(item=>item.photoIds.includes('far')).crossStatus,'single');
+  assert.deepEqual(first.crossAnalysis,{done:0,pending:1,failed:0,unavailable:0});
+  await worker.idle();
+  const second=score(body),after=second.groups.find(item=>item.photoIds.includes('a'));
+  assert.deepEqual([after.crossStatus,after.crossMap,after.analysed],['done','checked',true]);
+  // The photos of the combination by their numbers in this request (b is photo 2, a is photo 3).
+  assert.deepEqual(after.cross.map(combo=>[combo.type,combo.unit,combo.unitSource,combo.photos]),[['A1','point','map',[2,3]]]);
+  assert.ok(after.LCross>after.L);
+  assert.ok(second.withCross.score>=first.withCross.score);
+  // The score against one photo by itself: nothing here is read as a position, and the parts add up.
+  const sum=second.accumulation;
+  assert.equal(sum.together,second.score);assert.equal(sum.alone.score+sum.added,second.score);assert.equal(sum.together+sum.cross,second.withCross.score);
+  assert.ok(['a','b','far'].includes(sum.alone.photoId));
+  assert.equal(sum.afterEdits.together,second.residual.S);assert.equal(sum.afterEdits.together+sum.afterEdits.cross,second.residual.SCross);
+  assert.ok(!/"(lat|lon)"/.test(JSON.stringify(second)));
+});

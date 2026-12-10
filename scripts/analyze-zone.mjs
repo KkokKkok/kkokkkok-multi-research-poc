@@ -14,7 +14,7 @@ import { readFileSync,writeFileSync,mkdirSync,existsSync,renameSync,rmSync } fro
 import { resolve,dirname } from 'node:path';
 import { fileURLToPath,pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
-import { UNITS,rank,narrowest,poolOf,handledClues,zoneHandled,verdictLookup,pairKey,uniqueEvidence,judged,zonePrompt,checkAnswer,summarize } from '../lib/zone-analysis.mjs';
+import { UNITS,rank,narrowest,gatherZone,pairKey,judged,zonePrompt,checkAnswer,summarize } from '../lib/zone-analysis.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const lab=resolve(process.env.KKOK_LAB_ROOT||'C:/KKokKKok/KkokKkok-Research-PoC/location-cue-lab');
@@ -41,17 +41,6 @@ function regionsOf(run,member){
   return (own.length?own:sources.flatMap(clue=>displayRegions(clue))).map(shape);
 }
 const ownCombinations=run=>allCombinations(run).filter(combo=>combo.type!=='guess');
-const ownHandled=run=>handledClues(run,ruleFor(run),ownCombinations(run));
-// A handled text read again: the same reading (the lab's sameText: a misread letter, a part of at
-// least two fifths), or the handled text inside a longer one ("DEPOUND" in "DEPOUND WITH ..."). The
-// second needs a text long enough to be a name and not a word: five letters or digits, three Hangul syllables.
-const longEnough=text=>/\p{Script=Hangul}/u.test(text)?text.length>=3:text.length>=5;
-const readAgain=(known,candidate)=>sameText(known,candidate)||(longEnough(normalizeText(known))&&normalizeText(candidate).includes(normalizeText(known)));
-// Clues found to be an object that is already handled in another photo (below): runId => Set of clue ids.
-const sameObject=new Map(photos.map(photo=>[photo.runId,new Set()])),objectWhy=new Map();
-const baseHandled=run=>new Set([...ownHandled(run),...sameObject.get(run.id)]);
-let zoneWide=zoneHandled(photos,baseHandled,readAgain),handled=zoneWide.of,pool=poolOf(photos,ruleFor,handled);
-
 const directory=resolve(root,'private-data/zone-analysis',zoneId);
 mkdirSync(directory,{recursive:true});
 // The model, asked the way the lab asks it. Loaded only when a call is needed.
@@ -70,7 +59,6 @@ async function claude(stageName){
 const checksPath=resolve(directory,'checks.json'),checks=existsSync(checksPath)?readJson(checksPath):{};
 const image=runId=>readFileSync(resolve(lab,'private-data/paper/images',`${runId}.jpg`));
 const words=entry=>entry.clues.map(clue=>clue.detail).join(' / ');
-let unique,needs,asked=0;
 // needs: [{entry,reference}], each {runId,evidence,clues:[{detail}]}. Answers go into `checks`.
 async function compare(needs){
   const {sideBySide}=await fromLab('paper-runner.mjs'),{checkPrompt,parseCheckAnswer}=await fromLab('paper-evidence.mjs'),ask=await claude('evidence');
@@ -84,31 +72,17 @@ async function compare(needs){
     writeFileSync(checksPath,JSON.stringify(checks,null,1));
   }
 }
-// A medium evidence without text that is left, against what is handled of its kind in another photo:
-// the logo of a shop was taken out with its name in one photo and was a clue of its own, without the
-// name, in the next. When the photos show the same object, its clue is handled too. Only medium
-// evidence is asked about: a low one fits a whole city whether or not it is the same object.
-const handledObjects=()=>photos.flatMap(photo=>{
-  const out=handled(photo.run),byId=new Map(photo.run.clues.map(clue=>[clue.id,clue]));
-  return (photo.run.evidence||[]).filter(evidence=>!['text','logo'].includes(evidence.aspect)&&!evidence.key.startsWith('scene|')&&evidence.clueIds.some(id=>out.has(id)))
-    .map(evidence=>({runId:photo.runId,index:photo.index,evidence,clues:evidence.clueIds.filter(id=>out.has(id)).map(id=>({id,detail:byId.get(id).detail}))}));
-});
+let asked=0;
+// The evidence of the zone (lib/zone-analysis.mjs gatherZone). A comparison without a verdict is asked
+// and the evidence gathered again, those with a handled object first: a verdict can open another.
+let gathered;
 for(;;){
-  const known=handledObjects(),left=pool.filter(entry=>!['text','logo'].includes(entry.evidence.aspect)&&!entry.evidence.key.startsWith('scene|')&&UNITS[entry.unit].risk==='medium');
-  const pairs=left.flatMap(entry=>known.filter(reference=>reference.runId!==entry.runId&&reference.evidence.key===entry.evidence.key).map(reference=>({entry,reference})));
-  const open=pairs.filter(pair=>!(pairKey(pair.entry,pair.reference) in checks));
-  if(open.length&&!handoff)await compare(open);
-  const same=pairs.filter(pair=>checks[pairKey(pair.entry,pair.reference)]==='same');
-  let grew=false;
-  for(const {entry,reference} of same)for(const clue of entry.clues)if(!sameObject.get(entry.runId).has(clue.id)){sameObject.get(entry.runId).add(clue.id);objectWhy.set(`${entry.runId}|${clue.id}`,{photo:reference.index});grew=true;}
-  if(!grew)break;
-  zoneWide=zoneHandled(photos,baseHandled,readAgain);handled=zoneWide.of;pool=poolOf(photos,ruleFor,handled);
+  gathered=gatherZone({photos,judge:ruleFor,sameText,normalizeText,checks});
+  const ask=gathered.open.length?gathered.open:gathered.needs;
+  if(!ask.length||handoff)break;
+  await compare(ask);
 }
-for(;;){
-  ({unique,needs}=uniqueEvidence(pool,{sameText,verdictOf:verdictLookup(photos,checks)}));
-  if(!needs.length||handoff)break;
-  await compare(needs);
-}
+const {handled,zoneWide,objectWhy,pool,unique,needs}=gathered;
 // What a photo still reaches alone once the handled clues are out: its remaining clues, and the
 // combinations among them (those below a point, since a point's members were taken out).
 const photoUnits=photos.map(photo=>{

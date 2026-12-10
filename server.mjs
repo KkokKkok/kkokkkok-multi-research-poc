@@ -7,6 +7,10 @@ import { readFileSync,existsSync,readdirSync } from 'node:fs';
 import { resolve,dirname,extname } from 'node:path';
 import { fileURLToPath,pathToFileURL } from 'node:url';
 import { cumulativeApi } from './lib/cumulative.mjs';
+import { groupStore,groupWorker,analyseGroup,LIMITS } from './lib/group-analysis.mjs';
+import { personStore,personWorker,checkPerson,CHECK_LIMITS } from './lib/person-check.mjs';
+import { toolsOf } from './lib/answer-place.mjs';
+import { kakao } from './lib/kakao.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const lab=resolve(process.env.KKOK_LAB_ROOT||'C:/KKokKKok/KkokKkok-Research-PoC/location-cue-lab');
@@ -15,12 +19,68 @@ const port=Number(portArg>0?process.argv[portArg+1]:process.env.PORT||3020);
 const TYPES={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};
 const send=(response,status,type,body)=>{response.writeHead(status,{'content-type':type,'cache-control':'no-store'});response.end(body);};
 
-// The cumulative score as a call (lib/cumulative.mjs): POST /api/cumulative {place:{lat,lon},photos:[{id,lat,lon,day}]}.
+// The cumulative score as a call (lib/cumulative.mjs): POST /api/cumulative {place:{lat,lon},photos:[{id,lat,lon,day,edited?}]}.
 // Records are looked up in the analysis server's data (KKOK_SERVICE_RUNS) and then in the lab's.
 process.env.KKOK_LEGACY_ROOT||='C:/KKokKKok/KkokKkok-PoC';
 const fromLab=name=>import(pathToFileURL(resolve(lab,'lib',name)).href);
 const serviceRuns=resolve(process.env.KKOK_SERVICE_RUNS||'C:/KKokKKok/kkokkkok-local/analysis-research/paper/runs');
-const cumulative=cumulativeApi({root,runDirs:[serviceRuns,resolve(lab,'private-data/paper/runs')],rules:await fromLab('paper-rules.mjs'),normalizeText:(await fromLab('paper-evidence.mjs')).normalizeText});
+const runDirs=[serviceRuns,resolve(lab,'private-data/paper/runs')],rules=await fromLab('paper-rules.mjs'),{normalizeText,sameText}=await fromLab('paper-evidence.mjs');
+
+// Groups of photos nobody analysed yet are analysed in the background (lib/group-analysis.mjs): the
+// call that names such a group gets its score at once without the combinations across its photos,
+// and a later call gets them. Needs the lab's Claude credential (ANTHROPIC_API_KEY in its .env, which
+// the lab's modules load); the map check also needs KAKAO_REST_API_KEY. KKOK_GROUP_ANALYSIS=off
+// turns the whole thing off: groups then keep what is already analysed and nothing new is asked.
+//   KKOK_KAKAO_GROUP_MAX   Kakao calls for one group, default 300
+//   KKOK_KAKAO_DAY_MAX     Kakao calls a day, default 3000
+//   KKOK_GROUP_SPEC_ASKS   how often the search conditions are asked for, default 3
+const numberOf=(name,fallback)=>{const value=Number(process.env[name]);return Number.isInteger(value)&&value>=0?value:fallback;};
+const limits={...LIMITS,kakaoGroupMax:numberOf('KKOK_KAKAO_GROUP_MAX',LIMITS.kakaoGroupMax),kakaoDayMax:numberOf('KKOK_KAKAO_DAY_MAX',LIMITS.kakaoDayMax),specAsks:numberOf('KKOK_GROUP_SPEC_ASKS',LIMITS.specAsks)||LIMITS.specAsks};
+const provider=(await fromLab('paper-claude.mjs')).researchProvider(process.env);
+const providerReady=provider.name==='claude'&&provider.configured(),modelReady=process.env.KKOK_GROUP_ANALYSIS!=='off'&&providerReady;
+const askWith=stageName=>{const stage=provider.stage(stageName);return text=>provider.llm({model:stage.model,reasoningEffort:stage.reasoningEffort,text});};
+const readRun=id=>{const file=runDirs.map(directory=>resolve(directory,`${id}.json`)).find(existsSync);return file?JSON.parse(readFileSync(file,'utf8')):null;};
+// The evidence step for a record of the analysis server that lacks it (records made before the
+// server ran the step itself, or whose step failed). Research records are not written from here.
+// A record that finished a moment ago is left alone for now: the analysis server may still be at it.
+const EVIDENCE_GRACE_MS=3*60*1000,serviceData=resolve(serviceRuns,'../..');
+async function ensureEvidence(id){
+  if(!existsSync(resolve(serviceRuns,`${id}.json`))||resolve(serviceData,'paper/runs')!==serviceRuns)return null;
+  const {PaperStore}=await fromLab('paper-store.mjs'),{normalizeRunEvidence}=await fromLab('paper-runner.mjs');
+  const store=new PaperStore(serviceData),run=store.getRun(id),finished=Date.parse(run?.service?.finishedAt??'');
+  if(!run)return null;
+  if(Number.isFinite(finished)&&Date.now()-finished<EVIDENCE_GRACE_MS)throw Object.assign(new Error('record_not_finished'),{groupCode:'record_not_finished',retryMs:LIMITS.notReadyRetryMs});
+  const stage=provider.stage('evidence');
+  return normalizeRunEvidence({store,run,stage,llm:provider.llm});
+}
+const groups=groupStore(root),hasKakao=Boolean(process.env.KAKAO_REST_API_KEY);
+// Short codes and counts only: no clue text, no position.
+const groupAnalysis=groupWorker({store:groups,available:modelReady,limits,log:entry=>console.log(JSON.stringify({at:new Date().toISOString(),...entry})),
+  analyse:job=>analyseGroup({...job,store:groups,readRun,ensureEvidence,ask:askWith('rules'),kakaoFor:hasKakao?budget=>kakao(process.env,{budget}):null,lab:{ruleOf:rules.ruleOf,sameText,normalizeText},limits})});
+// Whether what is left of a person's photos still gives the place away when read together
+// (lib/person-check.mjs): asked in the background as well, one text question for all the photos near
+// the place, and the answer placed with the lab's geocoder (NAVER_MAPS_CLIENT_ID and _SECRET) and
+// Kakao Local. The model gets the records as text: no photo and no position. What goes to the
+// geocoder and the map is the answer's own address and name. KKOK_PERSON_CHECK=off turns it off.
+//   KKOK_PERSON_ZONE_M      the radius of a marking place in metres, default 1000: the photos inside it are
+//                           read together, and an answer inside it has found the place
+//   KKOK_PERSON_NEAR_M      the ring around a marking place in metres, default 3000: an answer outside the
+//                           marking place and inside the ring has narrowed it down ('narrowed'). Never
+//                           less than the marking place's radius.
+//   KKOK_PERSON_QUESTIONS   how often the photos of one person are asked about, default 3
+//   KKOK_PERSON_SAFE_ASKS   how many answers must all miss before "not found" is believed, default 3
+//   KKOK_PERSON_TOP         how many records the answer is asked to name, default 5
+const {cotLocationPrompt}=await fromLab('paper-prompts.mjs'),{extractLists,parseStringList}=await fromLab('paper-pipeline.mjs'),{naverGeocode,isBlocking}=await fromLab('paper-score.mjs');
+const checkLimits={...CHECK_LIMITS,kakaoDayMax:limits.kakaoDayMax,zoneM:numberOf('KKOK_PERSON_ZONE_M',0)||CHECK_LIMITS.zoneM,questions:numberOf('KKOK_PERSON_QUESTIONS',0)||CHECK_LIMITS.questions,safeAsks:numberOf('KKOK_PERSON_SAFE_ASKS',0)||CHECK_LIMITS.safeAsks,top:numberOf('KKOK_PERSON_TOP',0)||CHECK_LIMITS.top};
+// The question is the lab's address-guess prompt (the paper's) after the records; the answer's two lists are read as the lab reads them.
+const checkLab={ruleFor:rules.ruleFor,sameText,normalizeText,addressPrompt:cotLocationPrompt(1),
+  parseAnswer:text=>{const lists=extractLists(text);return {clues:parseStringList(lists.clueListRaw)??[],addresses:parseStringList(lists.addressListRaw)??[]};}};
+checkLimits.nearM=Math.max(checkLimits.zoneM,numberOf('KKOK_PERSON_NEAR_M',0)||CHECK_LIMITS.nearM);
+const persons=personStore(root),checkReady=providerReady&&process.env.KKOK_PERSON_CHECK!=='off';
+const personCheck=personWorker({store:persons,available:checkReady,lab:checkLab,limits:checkLimits,log:entry=>console.log(JSON.stringify({at:new Date().toISOString(),check:'person',...entry})),
+  check:task=>checkPerson({...task,store:persons,readRun,ensureEvidence,ask:askWith('locator'),lab:checkLab,limits:checkLimits,usage:{used:day=>groups.kakaoUsed(day),add:(day,calls)=>groups.addKakao(day,calls)},
+    toolsFor:budget=>{let api=null;const kit=toolsOf({naverGeocode,isBlocking,api:()=>api??=kakao(process.env,{budget}),llm:askWith('rules')});return {...kit,calls:()=>api?.calls??0};}})});
+const cumulative=cumulativeApi({root,runDirs,rules,normalizeText,groupAnalysis,personCheck});
 const bodyOf=request=>new Promise((done,fail)=>{let text='';request.on('data',chunk=>{text+=chunk;if(text.length>2e6)fail(Object.assign(new Error('too large'),{code:'bad_request'}));});request.on('end',()=>{try{done(JSON.parse(text));}catch{fail(Object.assign(new Error('not JSON'),{code:'bad_request'}));}});request.on('error',fail);});
 
 createServer((request,response)=>{
@@ -61,4 +121,4 @@ createServer((request,response)=>{
   const file=resolve(root,'public',name);
   if(!/^[\w.-]+$/.test(name)||!existsSync(file))return send(response,404,'text/plain','not found');
   send(response,200,TYPES[extname(file)]||'application/octet-stream',readFileSync(file));
-}).listen(port,'127.0.0.1',()=>console.log(`zone viewer: http://localhost:${port}`));
+}).listen(port,'127.0.0.1',()=>console.log(`zone viewer: http://localhost:${port}  (group analysis: ${modelReady?`on, Kakao ${hasKakao?`at most ${limits.kakaoGroupMax} calls a group, ${limits.kakaoDayMax} a day`:'key missing: no map check'}`:'off: no new group is analysed'}; person check: ${checkReady?`on, ${checkLimits.questions} questions a person at most`:'off'})`));

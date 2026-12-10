@@ -1,7 +1,7 @@
 // The worked example of the rule document (§6 scenario 1 and §8): the numbers must come out as written there.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { score,sentences,suggestEdits,cover,residual,withoutHigh,capOther,repeatOf,weightOf } from '../lib/exposure-score.mjs';
+import { score,sentences,suggestEdits,cover,residual,withoutHigh,capOther,repeatOf,weightOf,accumulation,accumulationText } from '../lib/exposure-score.mjs';
 
 const clue=(s,key,label,fixed=false)=>({s,targets:[key],label,fixed});
 const interior=n=>clue(0.2,`interior-${n}`,'평범한 실내',true);
@@ -75,6 +75,24 @@ test('residual: the document\'s plan, read with the combinations across photos',
   assert.equal(left.steps,1);
   assert.ok(left.SCross>left.S);
   assert.deepEqual(left.reopened.map(group=>[group.groupId,group.L,group.ownL]),[['shop',0.6,0.2]]);
+});
+
+test('accumulation: one photo by itself against all of them',()=>{
+  // Scenario 1: the café's sign alone is one place seen once, 100·(1 − 0.5^1) = 50; the rest adds 40.
+  const now=accumulation(groups);
+  assert.deepEqual(now,{alone:{score:50,grade:'caution',photoId:'c1',groupId:'cafe'},together:90,grade:'high',added:40,cross:0});
+  assert.equal(accumulationText(now),'가장 많이 드러나는 사진 한 장만 보면 50점인데, 사진을 모아 보면 90점이에요.');
+  // One photo only: nothing is added.
+  const single=accumulation([cafe]);
+  assert.equal(single.added,0);
+  assert.equal(accumulationText(single),'가장 많이 드러나는 사진 한 장만으로 이미 50점이에요. 다른 사진이 더한 점수는 없어요.');
+  assert.equal(accumulationText(accumulation([{...cafe,photos:[{id:'c0',day:'2026-11-09',candidates:[]}]}])),null);
+  // The shop: the name gives it away alone (50); the second day adds the repeat (75). With the name
+  // covered each chain alone is 13 and the two days 22, and read together the chains make it 54.
+  assert.deepEqual([accumulation([shop])].map(item=>[item.alone.score,item.together,item.cross]),[[50,75,0]]);
+  const left=residual([shop]),after={alone:left.alone,together:left.S,added:left.S-left.alone.score,cross:left.SCross-left.S};
+  assert.deepEqual([after.alone.score,after.together,after.added,after.cross],[13,22,9,32]);
+  assert.equal(accumulationText(after,{edited:true}),'단서를 한 장씩 지운 뒤에는 가장 많이 드러나는 사진 한 장만 보면 13점인데, 사진을 모아 보면 22점이에요. 같은 장소의 사진을 함께 읽으면 54점으로 다시 올라가요.');
 });
 
 test('without the clues that are high alone',()=>{
