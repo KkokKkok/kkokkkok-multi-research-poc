@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { groupStore,groupWorker,analyseGroup,groupKey,LIMITS } from '../lib/group-analysis.mjs';
 import { cumulativeApi } from '../lib/cumulative.mjs';
 import { kakao } from '../lib/kakao.mjs';
+import { membersOf } from '../lib/map-check.mjs';
 
 const RISK={point:'high',few:'medium',city:'low',country:'low'};
 const normalizeText=text=>String(text).toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
@@ -44,7 +45,9 @@ test('a group is judged once, its combination counted on the map, and nothing ke
   assert.deepEqual(result.ids,['a','b']);
   assert.deepEqual(result.combinations.map(combo=>[combo.type,combo.unit,combo.photos]),[['A1','few',[1,2]]]);
   // One place has both chains: the map makes it a point.
-  assert.deepEqual(check.combinations.map(combo=>[combo.verdict,combo.count,combo.unitBefore,combo.unitAfter]),[['raised',1,'few','point']]);
+  // The combination, then every kind of place the photos show laid over each other.
+  assert.deepEqual(check.combinations.map(combo=>[combo.kind,combo.verdict,combo.count,combo.unitBefore,combo.unitAfter]),[['combination','raised',1,'few','point'],['places','raised',1,'city','point']]);
+  assert.ok(check.combinations[1].features.some(feature=>feature.role==='place'&&feature.label));
   const kept=files(store.base).map(path=>readFileSync(path,'utf8')).join('\n');
   assert.ok(!/"(lat|lon)"/.test(kept)&&!kept.includes('가짜1호점')&&!/(?<![:\d])37\.5/.test(kept));
 });
@@ -165,8 +168,14 @@ test('more than a few places in an assumed area: an exact count widens the unit,
   store.save(['a','b'],'status.json',await analyseGroup({ids:['a','b'],centre:CENTRE,store,readRun:id=>RUNS[id],ask:askWith(SPEC),kakaoFor:()=>manyKakao(8),lab}));
   const exact=store.read(['a','b'],'map-check.json').combinations[0];
   assert.deepEqual([exact.verdict,exact.count,exact.unitBefore,exact.unitAfter,exact.exact,exact.decided,exact.area.assumed],['lowered',8,'few','city',true,true,true]);
-  // The same count with something about one clue the map could not search: the model's unit stays.
-  const loose=JSON.stringify({clues:JSON.parse(SPEC).clues.map((clue,i)=>i?clue:{...clue,unsearched:'간판 옆 벽화'})});
+  // What a chain's clue says beyond its name (where in the photo the sign is) does not make the count of chains less exact.
+  const beside=JSON.stringify({clues:JSON.parse(SPEC).clues.map((clue,i)=>i?clue:{...clue,unsearched:'간판 옆 벽화'})});
+  const pair={p:{...RUNS.a,id:'p'},q:{...RUNS.b,id:'q'}};
+  await analyseGroup({ids:['p','q'],centre:CENTRE,store,readRun:id=>pair[id],ask:askWith(beside),kakaoFor:()=>manyKakao(8),lab});
+  const chains=store.read(['p','q'],'map-check.json').combinations[0];
+  assert.deepEqual([chains.verdict,chains.unitAfter,chains.exact,chains.decided],['lowered','city',true,true]);
+  // The same count when one member is a kind of place, not a chain, with a look the map cannot search: the model's unit stays.
+  const loose=JSON.stringify({clues:JSON.parse(SPEC).clues.map((clue,i)=>i?clue:{...clue,label:'의류 매장',brand:null,categoryGroup:null,categoryIncludes:['의류'],keyword:'옷가게',unsearched:'간판 옆 벽화'})});
   const twins={x:{...RUNS.a,id:'x'},y:{...RUNS.b,id:'y'}};
   store.save(['x','y'],'status.json',await analyseGroup({ids:['x','y'],centre:CENTRE,store,readRun:id=>twins[id],ask:askWith(loose),kakaoFor:()=>manyKakao(8),lab}));
   const bound=store.read(['x','y'],'map-check.json').combinations[0];
@@ -183,4 +192,19 @@ test('more than a few places in an assumed area: an exact count widens the unit,
   assert.deepEqual([held.unit,held.unitSource,held.map.count,held.map.decided],['few','model',8,false]);
   assert.deepEqual(widened.map.steps.map(step=>[step.count,step.skipped]),[[8,false],[8,false]]);
   assert.ok(!/"(lat|lon)"/.test(JSON.stringify([widened,held]))&&!JSON.stringify([widened,held]).includes('호점'));
+});
+
+test('writing no map can search is counted by the one kind of place its photo shows',()=>{
+  const f=(evidenceId,photo,role,more={})=>({id:`${evidenceId}@${photo}`,evidenceId,photo,role,texts:[],brand:null,categoryGroup:null,categoryIncludes:[],keyword:null,sameAsHandled:false,...more});
+  const address=f('E1',1,'none',{texts:['SHOP.EXAMPLE']}),shop=f('E2',1,'place',{label:'의류 매장',keyword:'옷가게',categoryIncludes:['의류']}),school=f('E3',2,'place',{label:'학교',categoryGroup:'SC4'});
+  const members=membersOf([address,shop,school],['E1','E3']);
+  assert.deepEqual(members.map(item=>[item.evidenceId,item.role,Boolean(item.standIn)]),[['E1','none',false],['E3','place',false],['E2','place',true]]);
+  assert.equal(members[2].standsFor,'E1');
+  // Two kinds of place in the photo: no telling which one the writing is on.
+  const bank=f('E4',1,'place',{label:'은행',categoryGroup:'BK9'});
+  assert.equal(membersOf([address,shop,bank,school],['E1','E3']).some(item=>item.standIn),false);
+  // A kind found on every street does not stand in; nor does anything for a name already covered.
+  const cafe=f('E5',1,'place',{label:'카페',categoryGroup:'CE7'});
+  assert.equal(membersOf([address,cafe,school],['E1','E3']).some(item=>item.standIn),false);
+  assert.equal(membersOf([{...address,sameAsHandled:true},shop,school],['E1','E3']).some(item=>item.standIn),false);
 });

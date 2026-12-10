@@ -56,7 +56,7 @@ import { fileURLToPath,pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { UNITS,RISK_KO,rank,narrowest,ruleBasis,spreadOf } from '../lib/zone-analysis.mjs';
 import { kakao } from '../lib/kakao.mjs';
-import { TOLERANCE_M,FEW_MAX,POINT_SPREAD_M,unitOf,kindKey,askedOf,specPromptOf,featuresOf,patternCounter,rows,describe } from '../lib/map-check.mjs';
+import { TOLERANCE_M,FEW_MAX,POINT_SPREAD_M,unitOf,kindKey,askedOf,specPromptOf,featuresOf,patternCounter,rows,describe,membersOf,judged } from '../lib/map-check.mjs';
 // A run stops listing further kinds after this many queries.
 const CALL_MAX=20000;
 
@@ -94,7 +94,10 @@ if(process.argv.includes('--prompt-only')){console.log(JSON.stringify({zone:zone
 if(process.argv.includes('--reuse')){
   const kept=resolve(directory,'map-check.json');
   if(!existsSync(kept)){console.error('--reuse needs a map-check.json from an earlier run');process.exit(2);}
-  const old=readJson(kept),output=conclude(old.perPhoto,old.combinations,{kakaoCalls:old.kakaoCalls,specModel:old.specModel,conditions:old.conditions});
+  // What each kept count says about the unit is worked out again as well (lib/map-check.mjs judged).
+  const old=readJson(kept);
+  old.combinations=old.combinations.map(combo=>combo.count===null?combo:{...combo,...judged(combo,combo.features,combo.unitBefore,combo)});
+  const output=conclude(old.perPhoto,old.combinations,{kakaoCalls:old.kakaoCalls,specModel:old.specModel,conditions:old.conditions});
   writeFileSync(kept,JSON.stringify(output,null,1));
   console.log(output.statement);
   process.exit(0);
@@ -138,9 +141,9 @@ const combinations=[];
 const everything=features.filter(item=>item.role!=='none');
 if(everything.some(item=>item.role==='place'))
   combinations.push(describe({id:'zone-places',kind:'places',type:'places',evidenceIds:[...new Set(everything.map(item=>item.evidenceId))],claim:'구역의 사진들에 나온 장소 단서를 전부 겹쳤을 때'},everything,unitOfMembers(everything),await pattern(everything)));
-// Each combination the zone judgement gave. The area any photo names is known to whoever reads them all.
+// Each combination the zone judgement gave, with its members' conditions (membersOf).
 for(const combo of result.combinations){
-  const members=features.filter(item=>combo.evidenceIds.includes(item.evidenceId)||item.role==='area');
+  const members=membersOf(features,combo.evidenceIds);
   combinations.push(describe({id:combo.id,kind:'combination',type:combo.type,evidenceIds:combo.evidenceIds,claim:combo.reason},members,combo.unit,await pattern(members)));
 }
 
