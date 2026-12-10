@@ -8,11 +8,12 @@
 // true position. Combinations across photos are not counted (the document leaves them for later).
 // The virtual attacker (lib/attacker.mjs) is worked out next to the score: where the places the photos
 // give away lead, without the registered place, and how soon that search reaches it.
-//   private-data/exposure/<folder>.json   groups, A, B, S, the sentences, the edits suggested, the attacker
+//   private-data/exposure/<folder>.json   groups, A, B, S, the sentences, the edits suggested, what having
+//                                         several photos adds (accumulation), the attacker
 import { readFileSync,writeFileSync,mkdirSync,existsSync } from 'node:fs';
 import { resolve,dirname } from 'node:path';
 import { fileURLToPath,pathToFileURL } from 'node:url';
-import { STRENGTH,UNIT_KO,score,sentences,suggestEdits,residual,withoutHigh,capOther,applyEdits } from '../lib/exposure-score.mjs';
+import { STRENGTH,UNIT_KO,score,sentences,suggestEdits,residual,withoutHigh,capOther,applyEdits,accumulation,accumulationText } from '../lib/exposure-score.mjs';
 import { attack,influenceOf,attackerLines,suggestEditsBySearch,radiusKo } from '../lib/attacker.mjs';
 import { loadPlaces } from '../lib/places.mjs';
 import { metres } from '../lib/kakao.mjs';
@@ -111,6 +112,9 @@ for(const place of places.filter(item=>!only||item.folder===only)){
   const lines=sentences(result,excluded),edits=suggestEdits(groups,{cross:true,maxSteps:50});
   // The document's own plan (photo by photo), and what the combinations across photos give away after it.
   const left=residual(groups);
+  // One photo by itself against all of them, as they are and after that plan (lib/exposure-score.mjs accumulation).
+  const now=accumulation(groups),after={alone:left.alone,together:left.S,grade:left.grade,added:left.S-left.alone.score,cross:left.SCross-left.S};
+  const gathered={...now,text:accumulationText(now),afterEdits:{steps:left.steps,...after,text:accumulationText(after,{edited:true})}};
   // Without the clues that are high alone: what the medium and low clues give away, photo by photo
   // (the document's score) and read together (with the combinations across photos).
   const bare=withoutHigh(groups),bareRule=score(bare),bareCross=score(bare,{cross:true});
@@ -139,7 +143,7 @@ for(const place of places.filter(item=>!only||item.folder===only)){
   // Positions are kept for the local viewer's map only (private-data, served to this machine).
   const output={schemaVersion:'exposure-score-v4',createdAt:new Date().toISOString(),person:place.folder,place:{id:place.id,kind:place.kind,kindKo:place.kindKo,name:place.name,source,lat:place.lat,lon:place.lon},
     A:result.A,m:result.m,B:result.B,S:result.S,grade:{key:result.grade.key,ko:result.grade.ko,line:result.grade.line},
-    withCross:{A:withCross.A,m:withCross.m,B:withCross.B,S:withCross.S,grade:withCross.grade.key},excluded,sentences:lines,edits,residual:left,noHigh,attacker,
+    withCross:{A:withCross.A,m:withCross.m,B:withCross.B,S:withCross.S,grade:withCross.grade.key},excluded,sentences:lines,edits,residual:left,accumulation:gathered,noHigh,attacker,
     groups:result.groups.map((group,index)=>{
       const crossed=withCross.groups[index];
       return {id:group.id,name:group.name,photos:group.photos.length,linkable:group.linkable,L:group.L,unit:unitOfL(group.L),unitKo:UNIT_KO[unitOfL(group.L)]??'단서 없음',
@@ -154,6 +158,7 @@ for(const place of places.filter(item=>!only||item.folder===only)){
   console.log(`\n== ${place.folder} (${place.kindKo}, ${source}) S ${result.S} ${result.grade.ko} | A ${result.A} B ${result.B} m ${result.m} | 사진 간 조합 포함 S ${withCross.S}`);
   for(const group of output.groups.filter(group=>group.w>0||group.L>0))console.log(`  ${group.id.padEnd(4)} ${group.name.slice(0,24).padEnd(24)} 사진 ${group.photos} L ${group.L}${group.cross.length?` (사진 간 조합 ${group.cross.map(item=>`${item.type}:${item.unit}`).join(',')})`:''} k ${group.k} R ${group.R} w ${group.w}(${group.band??'3km 밖'}) → L·R·w ${group.a}, L·w ${group.share}`);
   for(const line of lines)console.log(`  · ${line.text}`);
+  console.log(`  Σ 한 장만 ${now.alone.score} → 모아서 ${now.together} (+${now.added}) → 함께 읽어 +${now.cross} | 한 장씩 편집 뒤: 한 장만 ${after.alone.score} → 모아서 ${after.together} (+${after.added}) → 함께 읽어 +${after.cross}`);
   for(const edit of edits)console.log(`  ✎ ${edit.text} [사진 간 조합 포함 점수 ${edit.SAfterCross}]`);
   const said=state=>`${state.verdict.ko}${state.searchRadiusM===null?'':` 반경 ${state.searchRadiusM}m`}${state.candidate?` (${state.candidate.rank}순위 후보에서 ${state.candidate.distanceM}m)`:''}`;
   console.log(`  ◎ 가상 공격자: 원래 ${said(attacker.original)} | 높음 단서 없이 ${said(attacker.noHigh)} | 한 장씩 편집 뒤 ${said(attacker.edited)}`);

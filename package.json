@@ -7,6 +7,6 @@
     "start": "node server.mjs",
     "places": "node scripts/estimate-places.mjs",
     "score": "node scripts/score-exposure.mjs",
-    "test": "node --test test/exposure-score.test.mjs test/attacker.test.mjs test/cumulative.test.mjs test/priority.test.mjs"
+    "test": "node --test test/exposure-score.test.mjs test/attacker.test.mjs test/cumulative.test.mjs test/priority.test.mjs test/group-analysis.test.mjs test/person-check.test.mjs test/person-guess.test.mjs test/candidate-search.test.mjs test/answer-place.test.mjs test/franchise-estimate.test.mjs"
   }
 }
