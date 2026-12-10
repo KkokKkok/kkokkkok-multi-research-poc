@@ -240,6 +240,18 @@ POST /api/cumulative
 - **실패**: `groups/<해시>/status.json`에 짧은 코드만 남깁니다(`record_missing`, `record_not_judged`, `no_evidence`, `answer_malformed` 등). 10분 뒤 요청부터 다시 시도합니다.
 - **끄기**: `KKOK_GROUP_ANALYSIS=off`. Claude 키(`ANTHROPIC_API_KEY`, 연구 저장소 `.env`)가 없으면 새 그룹은 분석하지 않고 `unavailable`로 답합니다. 카카오 키가 없으면 조합 판정까지만 합니다.
 
+
+### 같은 자리 확인 (`sameSpot`)
+
+요청에 든 사진 가운데 GPS로 50m 안인 쌍을 사진끼리 대조해, 같은 자리에서 찍은 사진을 찾습니다(`lib/same-spot.mjs`, `scripts/same-spot.py`). 언어 모델은 쓰지 않습니다. 근거와 기준값은 `cumulative-redesign-report.md`의 "같은 거리 확인"에 있습니다.
+
+- **방법**: 사진마다 특징점(ALIKED)을 뽑고, 두 사진의 점을 LightGlue로 맞춘 뒤 기하 검증을 통과한 점의 수를 점수로 씁니다. 34점 이상이면 같은 자리입니다. 그런 쌍으로 이어진 사진은 한 모음(`sets`)이 됩니다.
+- **특징점**: 분석 서버가 단독 분석 때 사진 옆에 저장해 둔 것(`paper/features/<id>.bin`)을 읽습니다. 없는 사진은 그 자리에서 뽑아 저장합니다(한 장에 1초쯤).
+- **시간**: 다른 누적 계산과 달리 요청이 기다리는 동안 계산합니다. 가까운 쌍부터 대조하고 20초가 되면 멈춥니다(`state: partial`, `pairsLeft`). 대조한 쌍의 점수는 `private-data/same-spot/pairs.json`에 기록 id 둘과 숫자로만 남아, 다음 요청은 남은 쌍만 대조합니다.
+- **응답**: `sameSpot: {state, version, withinM, threshold, pairsWithin, pairsChecked, pairsLeft, pairsFailed, pairs: [{photoIds, metres, score, groupId}], sets: [{photoIds, groupId}], seconds}`. `groupId`는 그 사진들이 모두 한 묶음(`groups[].id`)에 들 때만 있고, 100m 묶음의 경계를 넘으면 `null`입니다. 점수는 바뀌지 않습니다.
+- **상태**: `done`(모두 대조), `partial`(시간 상한에 걸림), `unavailable`(대조 프로그램이 준비되지 않음), `off`(파이썬이 지정되지 않았거나 꺼 둠), `failed`.
+- **가린 사진**: 대조하는 것은 분석 서버에 저장된 원본입니다. 편집으로 가린 뒤에도 이어지는지는 보지 않습니다.
+
 ### 마킹 장소 확인
 
 마킹 장소는 사용자가 지정한 장소(집·학교·직장)이고, 지정한 지점에서 1km 안의 구역으로 봅니다(`KKOK_PERSON_ZONE_M`. 2026-12-08까지는 3km였고 "사람 단위 확인"이라고 불렀습니다. 코드와 응답의 이름 `personCheck`는 그대로입니다). 그 구역 안에서 찍은 사진을 두고, 높음 단서를 모두 가렸다고 치고, 남은 중간·낮음 단서를 한꺼번에 읽으면 마킹 장소가 드러나는지를 서버가 뒤에서 확인합니다(`lib/person-check.mjs`). 방식과 근거는 `cumulative-redesign-report.md`의 작업 4, 6, 6-4, 6-5에 있습니다. 확인이 아직이면 `personCheck.state`가 `pending`이고, 끝난 뒤의 요청부터 결과가 들어갑니다.
@@ -321,3 +333,7 @@ node scripts/export-report.mjs
 | `KKOK_PERSON_QUESTIONS` | `3` | 한 사진 묶음을 몇 번까지 확인하는지 |
 | `KKOK_PERSON_SAFE_ASKS` | `3` | 못 찾음을 믿기 전에 같은 질문을 모두 몇 번 묻는지 |
 | `KKOK_PERSON_TOP` | `5` | 모델에게 꼽게 하는 기록 수 |
+| `KKOK_SAME_SPOT_PYTHON` | `FEATURES_PYTHON`의 값 | 같은 자리 확인에 쓰는 파이썬(torch, kornia, OpenCV). 없으면 확인을 하지 않음 |
+| `KKOK_SAME_SPOT` | 켜짐 | `off`면 같은 자리 확인을 하지 않음 |
+| `KKOK_SAME_SPOT_BUDGET_MS` | `20000` | 요청 하나가 같은 자리 확인에 쓰는 시간 상한 |
+| `KKOK_SAME_SPOT_WITHIN_M` | `50` | 두 사진을 대조하는 GPS 거리 |

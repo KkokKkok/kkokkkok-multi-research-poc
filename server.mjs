@@ -12,6 +12,7 @@ import { personStore,personWorker,checkPerson,CHECK_LIMITS } from './lib/person-
 import { toolsOf } from './lib/answer-place.mjs';
 import { kakao } from './lib/kakao.mjs';
 import { readRequest,estimateFranchises,ESTIMATE_LIMITS } from './lib/franchise-estimate.mjs';
+import { spotStore,pythonMatcher,sameSpotCheck,SPOT_LIMITS } from './lib/same-spot.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const lab=resolve(process.env.KKOK_LAB_ROOT||'C:/KKokKKok/KkokKkok-Research-PoC/location-cue-lab');
@@ -21,6 +22,7 @@ const TYPES={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=
 const send=(response,status,type,body)=>{response.writeHead(status,{'content-type':type,'cache-control':'no-store'});response.end(body);};
 
 // The cumulative score as a call (lib/cumulative.mjs): POST /api/cumulative {place:{lat,lon},photos:[{id,lat,lon,day,edited?}]}.
+// The answer also has `sameSpot` (lib/same-spot.mjs, below).
 // Records are looked up in the analysis server's data (KKOK_SERVICE_RUNS) and then in the lab's.
 process.env.KKOK_LEGACY_ROOT||='C:/KKokKKok/KkokKkok-PoC';
 const fromLab=name=>import(pathToFileURL(resolve(lab,'lib',name)).href);
@@ -84,6 +86,38 @@ const personCheck=personWorker({store:persons,available:checkReady,lab:checkLab,
   check:task=>checkPerson({...task,store:persons,readRun,ensureEvidence,ask:askWith('locator'),lab:checkLab,limits:checkLimits,usage:{used:day=>groups.kakaoUsed(day),add:(day,calls)=>groups.addKakao(day,calls)},
     toolsFor:budget=>{let api=null;const kit=toolsOf({naverGeocode,isBlocking,api:()=>api??=kakao(process.env,{budget}),llm:askWith('rules')});return {...kit,calls:()=>api?.calls??0};}})});
 const cumulative=cumulativeApi({root,runDirs,rules,normalizeText,groupAnalysis,personCheck:checkOn?personCheck:null});
+// Same-spot check (lib/same-spot.mjs): the photos of a request that were taken within 50 m of each
+// other are compared as images, and the answer says which show the same spot (`sameSpot`). No model
+// is asked: a resident Python process matches keypoints (scripts/same-spot.py, ALIKED + LightGlue). The
+// keypoints are the ones the analysis server keeps beside each photo (<data>/paper/features/<id>.bin);
+// a photo without them gets them made, kept there for the analysis server's own records and under
+// private-data/same-spot/features for the lab's. Worked out while the request waits, within a budget.
+// Off unless a Python with torch and kornia is named:
+//   KKOK_SAME_SPOT_PYTHON     the Python to run (default: FEATURES_PYTHON); unset, `sameSpot` is {state:'off'}
+//   KKOK_SAME_SPOT=off        turns it off
+//   KKOK_SAME_SPOT_BUDGET_MS  how long one request may spend on it, default 20000
+//   KKOK_SAME_SPOT_WITHIN_M   how near two photos must be by GPS, default 50
+const spotPython=process.env.KKOK_SAME_SPOT==='off'?null:(process.env.KKOK_SAME_SPOT_PYTHON||process.env.FEATURES_PYTHON||null);
+const spotLimits={...SPOT_LIMITS,budgetMs:numberOf('KKOK_SAME_SPOT_BUDGET_MS',SPOT_LIMITS.budgetMs),withinM:numberOf('KKOK_SAME_SPOT_WITHIN_M',0)||SPOT_LIMITS.withinM};
+const spotLog=entry=>console.log(JSON.stringify({at:new Date().toISOString(),...entry}));
+const spotMatcher=spotPython?pythonMatcher({python:spotPython,script:resolve(root,'scripts/same-spot.py'),env:{...process.env,KKOK_LAB_ROOT:lab},log:spotLog}):null;
+if(spotMatcher)process.on('exit',()=>spotMatcher.stop());
+const spotPaths=id=>{
+  const runs=runDirs.find(directory=>existsSync(resolve(directory,`${id}.json`)));
+  if(!runs)return null;
+  const paper=resolve(runs,'..'),image=resolve(paper,'images',`${id}.jpg`),beside=resolve(paper,'features',`${id}.bin`);
+  if(!existsSync(image))return null;
+  return {image,features:runs===serviceRuns||existsSync(beside)?beside:resolve(root,'private-data/same-spot/features',`${id}.bin`)};
+};
+const sameSpot=sameSpotCheck({matcher:spotMatcher,store:spotPython?spotStore(root):null,pathsOf:spotPaths,limits:spotLimits,log:spotLog});
+const SAFE_ID=/^[\w-]{1,80}$/;
+async function cumulativeWithSpots(body){
+  const result=cumulative(body),gone=new Set(result.excluded.missing.map(String));
+  const photos=body.photos.filter(photo=>Number.isFinite(photo?.lat)&&Number.isFinite(photo?.lon)&&SAFE_ID.test(String(photo.id))&&!gone.has(String(photo.id))).map(photo=>({id:String(photo.id),lat:photo.lat,lon:photo.lon}));
+  // An addition: whatever goes wrong here, the score is answered.
+  try{result.sameSpot=await sameSpot(photos,result.groups);}catch{result.sameSpot={state:'failed'};}
+  return result;
+}
 // Franchise names counted on the map (lib/franchise-estimate.mjs): POST /api/franchise-estimate
 // {area?, places:[{name?, franchises:[...]}], candidates?}. Unlike the cumulative score this asks
 // Kakao while the request waits, so an answer can take a while. No photo, no model, no position.
@@ -107,7 +141,7 @@ createServer((request,response)=>{
   const path=new URL(request.url,'http://localhost').pathname;
   if(path==='/api/cumulative'){
     if(request.method!=='POST')return send(response,405,'application/json','{"error":"POST only"}');
-    return void bodyOf(request).then(body=>send(response,200,'application/json; charset=utf-8',JSON.stringify(cumulative(body))))
+    return void bodyOf(request).then(cumulativeWithSpots).then(result=>send(response,200,'application/json; charset=utf-8',JSON.stringify(result)))
       .catch(error=>send(response,error.code==='bad_request'?400:500,'application/json; charset=utf-8',JSON.stringify({error:error.message})));
   }
   if(path==='/api/franchise-estimate'){
@@ -146,4 +180,4 @@ createServer((request,response)=>{
   const file=resolve(root,'public',name);
   if(!/^[\w.-]+$/.test(name)||!existsSync(file))return send(response,404,'text/plain','not found');
   send(response,200,TYPES[extname(file)]||'application/octet-stream',readFileSync(file));
-}).listen(port,'127.0.0.1',()=>console.log(`zone viewer: http://localhost:${port}  (group analysis: ${modelReady?`on, Kakao ${hasKakao?`at most ${limits.kakaoGroupMax} calls a group, ${limits.kakaoDayMax} a day`:'key missing: no map check'}`:'off: no new group is analysed'}; person check: ${checkReady?`on, ${checkLimits.questions} questions a person at most`:'off'})`));
+}).listen(port,'127.0.0.1',()=>console.log(`zone viewer: http://localhost:${port}  (group analysis: ${modelReady?`on, Kakao ${hasKakao?`at most ${limits.kakaoGroupMax} calls a group, ${limits.kakaoDayMax} a day`:'key missing: no map check'}`:'off: no new group is analysed'}; person check: ${checkReady?`on, ${checkLimits.questions} questions a person at most`:'off'}; same-spot check: ${spotPython?`on, ${spotLimits.withinM} m, ${spotLimits.budgetMs/1000} s a request`:'off'})`));
