@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { groupStore,groupWorker,analyseGroup,groupKey,LIMITS } from '../lib/group-analysis.mjs';
 import { cumulativeApi } from '../lib/cumulative.mjs';
 import { kakao } from '../lib/kakao.mjs';
-import { membersOf } from '../lib/map-check.mjs';
+import { membersOf,judged } from '../lib/map-check.mjs';
 
 const RISK={point:'high',few:'medium',city:'low',country:'low'};
 const normalizeText=text=>String(text).toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
@@ -207,4 +207,15 @@ test('writing no map can search is counted by the one kind of place its photo sh
   const cafe=f('E5',1,'place',{label:'카페',categoryGroup:'CE7'});
   assert.equal(membersOf([address,cafe,school],['E1','E3']).some(item=>item.standIn),false);
   assert.equal(membersOf([{...address,sameAsHandled:true},shop,school],['E1','E3']).some(item=>item.standIn),false);
+});
+
+test('a count of a kind that stands in for writing never widens the unit',()=>{
+  const school={evidenceId:'E2',role:'place',label:'학교',categoryGroup:'SC4',categoryIncludes:[],standIn:true,standsFor:'E1'},writing={evidenceId:'E1',role:'none',texts:['1-34']};
+  const counted=count=>({verdict:'counted',count,spreadM:5000,area:{name:'합성구',assumed:false},usedKeys:[],absent:[],common:[]});
+  const base={type:'other',evidenceIds:['E1','E3']};
+  // 31 schools in the named area: with the school as a member of its own the unit would be the area's; standing in, it stays.
+  assert.deepEqual([judged(base,[writing,{...school,standIn:false}],'few',counted(31))].map(x=>[x.unitAfter,x.decided,x.standInOnly]),[['city',true,false]]);
+  assert.deepEqual([judged(base,[writing,school],'few',counted(31))].map(x=>[x.unitAfter,x.decided,x.verdict,x.standInOnly]),[['few',false,'kept',true]]);
+  // One place of the kind: the writing is there or nowhere, so the unit narrows.
+  assert.deepEqual([judged(base,[writing,school],'few',counted(1))].map(x=>[x.unitAfter,x.decided,x.verdict]),[['point',true,'raised']]);
 });

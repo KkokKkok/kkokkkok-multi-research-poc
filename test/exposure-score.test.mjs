@@ -78,21 +78,22 @@ test('residual: the document\'s plan, read with the combinations across photos',
 });
 
 test('accumulation: one photo by itself against all of them',()=>{
-  // Scenario 1: the café's sign alone is one place seen once, 100·(1 − 0.5^1) = 50; the rest adds 40.
+  // Scenario 1: the café's sign alone is one place seen once: 100·(1 − 0.5^1) = 50 by the formula, 80 by the floor (a point within 500m); the rest adds 10.
   const now=accumulation(groups);
-  assert.deepEqual(now,{alone:{score:50,grade:'caution',photoId:'c1',groupId:'cafe'},together:90,grade:'high',added:40,cross:0});
-  assert.equal(accumulationText(now),'가장 많이 드러나는 사진 한 장만 보면 50점인데, 사진을 모아 보면 90점이에요.');
+  assert.deepEqual(now,{alone:{score:80,grade:'high',photoId:'c1',groupId:'cafe'},together:90,grade:'high',added:10,cross:0});
+  assert.equal(accumulationText(now),'가장 많이 드러나는 사진 한 장만 보면 80점인데, 사진을 모아 보면 90점이에요.');
   // One photo only: nothing is added.
   const single=accumulation([cafe]);
   assert.equal(single.added,0);
-  assert.equal(accumulationText(single),'가장 많이 드러나는 사진 한 장만으로 이미 50점이에요. 다른 사진이 더한 점수는 없어요.');
+  assert.equal(accumulationText(single),'가장 많이 드러나는 사진 한 장만으로 이미 80점이에요. 다른 사진이 더한 점수는 없어요.');
   assert.equal(accumulationText(accumulation([{...cafe,photos:[{id:'c0',day:'2026-11-09',candidates:[]}]}])),null);
-  // The shop: the name gives it away alone (50); the second day adds the repeat (75). With the name
-  // covered each chain alone is 13 and the two days 22, and read together the chains make it 54.
-  assert.deepEqual([accumulation([shop])].map(item=>[item.alone.score,item.together,item.cross]),[[50,75,0]]);
+  // The shop: the name gives it away alone (80, the floor); the second day's repeat (75 by the formula) stays under it.
+  // With the name covered each chain alone is 16 (the floor of a city-wide clue; 13 by the formula) and the two days 22,
+  // and read together the chains make it 54.
+  assert.deepEqual([accumulation([shop])].map(item=>[item.alone.score,item.together,item.cross]),[[80,80,0]]);
   const left=residual([shop]),after={alone:left.alone,together:left.S,added:left.S-left.alone.score,cross:left.SCross-left.S};
-  assert.deepEqual([after.alone.score,after.together,after.added,after.cross],[13,22,9,32]);
-  assert.equal(accumulationText(after,{edited:true}),'단서를 한 장씩 지운 뒤에는 가장 많이 드러나는 사진 한 장만 보면 13점인데, 사진을 모아 보면 22점이에요. 같은 장소의 사진을 함께 읽으면 54점으로 다시 올라가요.');
+  assert.deepEqual([after.alone.score,after.together,after.added,after.cross],[16,22,6,32]);
+  assert.equal(accumulationText(after,{edited:true}),'단서를 한 장씩 지운 뒤에는 가장 많이 드러나는 사진 한 장만 보면 16점인데, 사진을 모아 보면 22점이에요. 같은 장소의 사진을 함께 읽으면 54점으로 다시 올라가요.');
 });
 
 test('without the clues that are high alone',()=>{
@@ -120,4 +121,13 @@ test('§8 greedy order: 81, 67, 59, 42, 34',()=>{
   assert.deepEqual(steps.map(step=>step.groupId),['regular','cafe','museum','museum','mart']);
   assert.equal(steps[0].photos,4);
   assert.equal(steps.at(-1).grade,'low');
+});
+
+test('the floor: a place shown once scores by its strongest clue',()=>{
+  const once=(s,distanceM)=>score([{id:'p',name:'p',distanceM,photos:[{id:'a',index:1,day:'2026-01-01',candidates:[{s,label:'x',fixed:false,targets:['k']}]}]}]);
+  // A point within 500m: 50 by the formula, 80 by the floor. A few places: 34 by the formula, 48. A point 1km away: 43, 64.
+  assert.deepEqual([once(1,100),once(0.6,100),once(1,800)].map(result=>[result.S,result.floored]),[[80,true],[48,true],[64,true]]);
+  // Three days: the formula gives 88 and the floor does nothing. No clue: nothing.
+  const days=score([{id:'p',name:'p',distanceM:100,photos:['01','02','03'].map((day,i)=>({id:String(i),index:i+1,day:`2026-01-${day}`,candidates:[{s:1,label:'x',fixed:false,targets:['k']}]}))}]);
+  assert.deepEqual([days.S,days.floored,once(0,100).S],[88,false,0]);
 });
