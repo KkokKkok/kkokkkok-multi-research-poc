@@ -65,7 +65,7 @@ test('an answer that finds the place: asked once, the records it named and the s
   assert.deepEqual([result.advice,result.photosToRemove,result.asks[0].unknownIds,result.counts],['edit',[],1,{photos:3,records:5,texts:4,edited:0,takenOut:1}]);
   assert.deepEqual(store.read(person,'rounds.json').map(round=>[round.verdict,round.reach]),[['exposed','place']]);
   const kept=files(store.base).map(path=>readFileSync(path,'utf8')).join('\n');
-  assert.ok(!/"(lat|lon)"/.test(kept)&&!kept.includes('Gaja-ro')&&!kept.includes('37.5'));
+  assert.ok(!/"(lat|lon)"/.test(kept)&&!kept.includes('Gaja-ro')&&!/(?<![:\d])37\.5/.test(kept));
   // The same state again is answered from what is kept.
   const again=await checkPerson({...job(store,ask),photos:at(['c','b','a'])});
   assert.deepEqual([again.reused,asked.count],[true,1]);

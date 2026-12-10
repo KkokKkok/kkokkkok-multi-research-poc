@@ -16,9 +16,9 @@ function fakeMap(places,{counts={},budget=Infinity}={}){
   const spend=()=>{if(calls>=budget)throw Object.assign(new Error('kakao call budget used up'),{code:'kakao_budget'});calls++;};
   const api={asked:[],get calls(){return calls;},
     async area(name){spend();return name==='서울'?{name:'서울',...at(5000,5000),depth:1}:null;},
-    async count(kind,box){spend();return counts[kind.brand]??(lists[kind.brand]??[]).filter(place=>inside(place,box)).length;},
-    async within(kind,box){spend();api.asked.push(`within ${kind.brand}`);return (lists[kind.brand]??[]).filter(place=>inside(place,box));},
-    async around(kind,place,radiusM){spend();api.asked.push(`around ${kind.brand}`);return (lists[kind.brand]??[]).filter(other=>metres(other,place)<=radiusM);}};
+    async count(kind,box){spend();return counts[kind.brand??kind.label]??(lists[kind.brand??kind.label]??[]).filter(place=>inside(place,box)).length;},
+    async within(kind,box){spend();api.asked.push(`within ${kind.brand??kind.label}`);return (lists[kind.brand??kind.label]??[]).filter(place=>inside(place,box));},
+    async around(kind,place,radiusM){spend();api.asked.push(`around ${kind.brand??kind.label}`);return (lists[kind.brand??kind.label]??[]).filter(other=>metres(other,place)<=radiusM);}};
   return api;
 }
 // 치킨집 three, 카페집 three: they stand together at (1000,1000) only. 편의집 next to every one of them.
@@ -27,7 +27,7 @@ const TOWN={치킨집:[[1000,1000],[6000,1000],[1000,8000]],카페집:[[1050,100
 const ask=(body,api,limits)=>estimateFranchises({request:readRequest(body),api,...(limits?{limits:{...ESTIMATE_LIMITS,...limits}}:{})});
 
 test('the request: names trimmed and once, limits kept',()=>{
-  assert.deepEqual(readRequest({places:[{franchises:[' 치킨집 ','치킨집','카페집']}]}),{area:null,candidates:false,places:[{name:'장소 1',franchises:['치킨집','카페집']}]});
+  assert.deepEqual(readRequest({places:[{franchises:[' 치킨집 ','치킨집','카페집']}]}),{area:null,candidates:false,places:[{name:'장소 1',franchises:['치킨집','카페집'],kinds:[]}]});
   // Short names with digits are chains too.
   assert.deepEqual(readRequest({places:[{franchises:['GS25','CU']}]}).places[0].franchises,['GS25','CU']);
   for(const body of [null,{},{places:[]},{places:[{}]},{places:[{franchises:[]}]},{places:[{franchises:['가']}]},{places:[{franchises:[7]}]},{area:7,places:[{franchises:['치킨집']}]},
@@ -39,7 +39,7 @@ test('every set of a place\'s chains is counted, and the place is as narrow as t
   const api=fakeMap(TOWN),answer=await ask({places:[{name:'집 근처',franchises:['치킨집','카페집','편의집']}]},api);
   assert.deepEqual(answer.area,{asked:null,name:'서울',assumed:true});
   assert.deepEqual(answer.places[0].franchises.map(item=>[item.name,item.total,item.stores,item.status]),[['치킨집',3,3,'listed'],['카페집',3,3,'listed'],['편의집',5,5,'listed']]);
-  const counts=Object.fromEntries(answer.places[0].combinations.map(item=>[item.franchises.join('+'),[item.count,item.unit,item.status]]));
+  const counts=Object.fromEntries(answer.places[0].combinations.map(item=>[item.members.join('+'),[item.count,item.unit,item.status]]));
   assert.deepEqual(counts,{'치킨집+카페집+편의집':[1,'point','counted'],'치킨집+카페집':[1,'point','counted'],'치킨집+편의집':[3,'few','counted'],'카페집+편의집':[3,'few','counted']});
   // Each chain listed once; nothing asked around any place.
   assert.deepEqual(api.asked.sort(),['within 치킨집','within 카페집','within 편의집']);
@@ -88,4 +88,21 @@ test('the call budget: what it did not reach is marked, the rest stands',async()
   assert.deepEqual([answer.exhausted,answer.kakaoCalls],[true,4]);
   assert.deepEqual(answer.places[0].franchises.map(item=>item.status),['listed','budget']);
   assert.deepEqual([answer.places[0].combinations[0].count,answer.places[0].combinations[0].status,answer.places[0].combinations[0].atMost],[null,'budget',3]);
+});
+
+test('kinds of place: a row of the table is searched by its category, a common kind is left out, any other word as a name',async()=>{
+  // 학교 two; a 옷가게 next to one of them and next to the 치킨집 at (1000,1000). 미술관 is no row of the table.
+  const town={...TOWN,학교:[[1100,1000],[15000,15000]],옷가게:[[1050,1050],[30000,3000]],미술관:[[15050,15000]]};
+  const asked=[],api=fakeMap(town),count=api.count.bind(api);
+  api.count=async(kind,box)=>{asked.push([kind.label,kind.brand,kind.categoryGroup,kind.keyword,kind.categoryIncludes.join()]);return count(kind,box);};
+  assert.deepEqual(readRequest({places:[{kinds:['학교','학교',' 옷가게 ']}]}).places[0],{name:'장소 1',franchises:[],kinds:['학교','옷가게']});
+  const answer=await ask({places:[{franchises:['치킨집'],kinds:['학교','옷가게','카페','미술관']}]},api);
+  // What went to the map: a category group, a search word with its category filter, and a word as a name.
+  assert.deepEqual(asked,[['치킨집','치킨집',null,null,''],['학교',null,'SC4',null,''],['옷가게',null,null,'옷가게','의류'],['미술관','미술관',null,null,'']]);
+  assert.deepEqual(answer.places[0].kinds.map(item=>[item.name,item.known,item.status,item.stores]),[['학교',true,'listed',2],['옷가게',true,'listed',2],['카페',true,'common',null],['미술관',false,'listed',1]]);
+  const counts=Object.fromEntries(answer.places[0].combinations.map(item=>[item.members.join('+'),[item.count,item.unit,item.upperBound]]));
+  // 카페 is in no set. 치킨집 + 학교 + 옷가게 meet in one spot; 미술관 is by the other school only.
+  assert.equal(Object.keys(counts).some(key=>key.includes('카페')),false);
+  assert.deepEqual([counts['치킨집+학교+옷가게'],counts['학교+옷가게'],counts['학교+미술관'],counts['치킨집+미술관']],[[1,'point',true],[1,'point',true],[1,'point',true],[0,null,true]]);
+  assert.equal(answer.places[0].combinations.length,11);
 });

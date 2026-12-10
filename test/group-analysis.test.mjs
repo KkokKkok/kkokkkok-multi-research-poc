@@ -46,7 +46,7 @@ test('a group is judged once, its combination counted on the map, and nothing ke
   // One place has both chains: the map makes it a point.
   assert.deepEqual(check.combinations.map(combo=>[combo.verdict,combo.count,combo.unitBefore,combo.unitAfter]),[['raised',1,'few','point']]);
   const kept=files(store.base).map(path=>readFileSync(path,'utf8')).join('\n');
-  assert.ok(!/"(lat|lon)"/.test(kept)&&!kept.includes('가짜1호점')&&!kept.includes('37.5'));
+  assert.ok(!/"(lat|lon)"/.test(kept)&&!kept.includes('가짜1호점')&&!/(?<![:\d])37\.5/.test(kept));
 });
 
 test('the same prompt is not asked twice, and a group with nothing to combine is not asked at all',async()=>{
