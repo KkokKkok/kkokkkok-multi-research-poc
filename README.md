@@ -248,7 +248,8 @@ POST /api/cumulative
 - **방법**: 사진마다 특징점(ALIKED)을 뽑고, 두 사진의 점을 LightGlue로 맞춘 뒤 기하 검증을 통과한 점의 수를 점수로 씁니다. 34점 이상이면 같은 자리입니다. 그런 쌍으로 이어진 사진은 한 모음(`sets`)이 됩니다.
 - **특징점**: 분석 서버가 단독 분석 때 사진 옆에 저장해 둔 것(`paper/features/<id>.bin`)을 읽습니다. 없는 사진은 그 자리에서 뽑아 저장합니다(한 장에 1초쯤).
 - **시간**: 다른 누적 계산과 달리 요청이 기다리는 동안 계산합니다. 가까운 쌍부터 대조하고 20초가 되면 멈춥니다(`state: partial`, `pairsLeft`). 대조한 쌍의 점수는 `private-data/same-spot/pairs.json`에 기록 id 둘과 숫자로만 남아, 다음 요청은 남은 쌍만 대조합니다.
-- **응답**: `sameSpot: {state, version, withinM, threshold, pairsWithin, pairsChecked, pairsLeft, pairsFailed, pairs: [{photoIds, metres, score, groupId}], sets: [{photoIds, groupId}], seconds}`. `groupId`는 그 사진들이 모두 한 묶음(`groups[].id`)에 들 때만 있고, 100m 묶음의 경계를 넘으면 `null`입니다. 점수는 바뀌지 않습니다.
+- **응답**: `sameSpot: {state, version, withinM, threshold, pairsWithin, pairsChecked, pairsLeft, pairsFailed, pairs: [{photoIds, metres, score, groupId}], sets: [{photoIds, groupId}], seconds}`. `groupId`는 그 사진들이 모두 한 묶음(`groups[].id`)에 들 때만 있고, 100m 묶음의 경계를 넘으면 `null`입니다.
+- **가산점**: 기준을 넘은 쌍 하나마다 누적 점수에 1점을 더하고, 100점을 넘기지 않습니다(`lib/same-spot.mjs`의 `applySpotBonus`). 바뀌는 것은 `score`, `grade`(`gradeKo`, `gradeLine`), `priority.SBefore`/`SAfter`이고, `sentences`에 "비슷한 배경이 반복되는 사진 쌍이 N개 있어 점수에 M점을 더했어요." 한 줄이 붙습니다. `sameSpot.bonus: {pairs, perPair, points, scoreBefore, score, capped}`에 더하기 전 점수와 더한 점수가 있습니다. 편집 단계(`edits`), `residual`, `accumulation`, `withCross`의 점수는 가산점 없는 값 그대로입니다. 확인이 `partial`이면 그때까지 찾은 쌍만 세므로 다시 요청하면 점수가 더 오를 수 있습니다.
 - **상태**: `done`(모두 대조), `partial`(시간 상한에 걸림), `unavailable`(대조 프로그램이 준비되지 않음), `off`(파이썬이 지정되지 않았거나 꺼 둠), `failed`.
 - **가린 사진**: 대조하는 것은 분석 서버에 저장된 원본입니다. 편집으로 가린 뒤에도 이어지는지는 보지 않습니다.
 
