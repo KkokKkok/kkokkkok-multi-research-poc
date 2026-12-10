@@ -62,7 +62,9 @@ const groupAnalysis=groupWorker({store:groups,available:modelReady,limits,log:en
 // (lib/person-check.mjs): asked in the background as well, one text question for all the photos near
 // the place, and the answer placed with the lab's geocoder (NAVER_MAPS_CLIENT_ID and _SECRET) and
 // Kakao Local. The model gets the records as text: no photo and no position. What goes to the
-// geocoder and the map is the answer's own address and name. KKOK_PERSON_CHECK=off turns it off.
+// geocoder and the map is the answer's own address and name. Experimental and off unless
+// KKOK_PERSON_CHECK=on (2026-12-10: it was on by default before): the answer then says
+// personCheck {state: 'off'} and no model is asked.
 //   KKOK_PERSON_ZONE_M      the radius of a marking place in metres, default 1000: the photos inside it are
 //                           read together, and an answer inside it has found the place
 //   KKOK_PERSON_NEAR_M      the ring around a marking place in metres, default 3000: an answer outside the
@@ -77,11 +79,11 @@ const checkLimits={...CHECK_LIMITS,kakaoDayMax:limits.kakaoDayMax,zoneM:numberOf
 const checkLab={ruleFor:rules.ruleFor,sameText,normalizeText,addressPrompt:cotLocationPrompt(1),
   parseAnswer:text=>{const lists=extractLists(text);return {clues:parseStringList(lists.clueListRaw)??[],addresses:parseStringList(lists.addressListRaw)??[]};}};
 checkLimits.nearM=Math.max(checkLimits.zoneM,numberOf('KKOK_PERSON_NEAR_M',0)||CHECK_LIMITS.nearM);
-const persons=personStore(root),checkReady=providerReady&&process.env.KKOK_PERSON_CHECK!=='off';
+const persons=personStore(root),checkOn=process.env.KKOK_PERSON_CHECK==='on',checkReady=providerReady&&checkOn;
 const personCheck=personWorker({store:persons,available:checkReady,lab:checkLab,limits:checkLimits,log:entry=>console.log(JSON.stringify({at:new Date().toISOString(),check:'person',...entry})),
   check:task=>checkPerson({...task,store:persons,readRun,ensureEvidence,ask:askWith('locator'),lab:checkLab,limits:checkLimits,usage:{used:day=>groups.kakaoUsed(day),add:(day,calls)=>groups.addKakao(day,calls)},
     toolsFor:budget=>{let api=null;const kit=toolsOf({naverGeocode,isBlocking,api:()=>api??=kakao(process.env,{budget}),llm:askWith('rules')});return {...kit,calls:()=>api?.calls??0};}})});
-const cumulative=cumulativeApi({root,runDirs,rules,normalizeText,groupAnalysis,personCheck});
+const cumulative=cumulativeApi({root,runDirs,rules,normalizeText,groupAnalysis,personCheck:checkOn?personCheck:null});
 // Franchise names counted on the map (lib/franchise-estimate.mjs): POST /api/franchise-estimate
 // {area?, places:[{name?, franchises:[...]}], candidates?}. Unlike the cumulative score this asks
 // Kakao while the request waits, so an answer can take a while. No photo, no model, no position.
