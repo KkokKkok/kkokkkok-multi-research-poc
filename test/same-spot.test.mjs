@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,existsSync,readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { nearPairs,setsOf,spotStore,sameSpotCheck,SPOT_LIMITS,SAME_SPOT_VERSION } from '../lib/same-spot.mjs';
+import { nearPairs,setsOf,spotStore,sameSpotCheck,applySpotBonus,SPOT_LIMITS,SAME_SPOT_VERSION } from '../lib/same-spot.mjs';
 
 // 0.0001 degrees of latitude is about 11 m: a, b, c in a row 11 m apart, d 44 m from a, e far away.
 const PHOTOS=[{id:'a',lat:10,lon:20},{id:'b',lat:10.0001,lon:20},{id:'c',lat:10.0002,lon:20},{id:'d',lat:10.0004,lon:20},{id:'e',lat:10.05,lon:20}];
@@ -78,4 +78,22 @@ test('without a matcher the kept scores are still answered; a photo that cannot 
   const unreadable=matcherOf([],{fail:key=>key==='a|b'?Object.assign(new Error('FileNotFoundError'),{pair:true}):null});
   const skipped=await sameSpotCheck({matcher:unreadable,store:spotStore(join(root,'skip')),pathsOf})([...PHOTOS,{id:'gone',lat:10,lon:20}]);
   assert.equal(skipped.state,'done');assert.equal(skipped.pairsFailed,1+4);
+});
+
+test('every confirmed pair adds a point to the score, never past 100',()=>{
+  const answer=(score,pairs,more={})=>({score,grade:'caution',gradeKo:'주의',gradeLine:'-',sentences:[{kind:'repeat',text:'x'}],priority:{SBefore:score,SAfter:score-4,photos:[]},sameSpot:{state:'done',pairs:Array.from({length:pairs},()=>({photoIds:['a','b'],score:50}))},...more});
+  const three=applySpotBonus(answer(80,3));
+  assert.equal(three.score,83);
+  assert.deepEqual(three.sameSpot.bonus,{pairs:3,perPair:1,points:3,scoreBefore:80,score:83,capped:false});
+  assert.deepEqual([three.grade,three.priority.SBefore,three.priority.SAfter],['high',83,79]);
+  assert.equal(three.sentences.at(-1).text,'비슷한 배경이 반복되는 사진 쌍이 3개 있어 점수에 3점을 더했어요.');
+  const capped=applySpotBonus(answer(97,5));
+  assert.equal(capped.score,100);
+  assert.deepEqual([capped.sameSpot.bonus.points,capped.sameSpot.bonus.capped,capped.priority.SBefore,capped.priority.SAfter],[3,true,100,98]);
+  assert.match(capped.sentences.at(-1).text,/3점을 더했어요 \(100점이 상한이에요\)\.$/);
+  // No pair, no check, no score: the answer stays as it was.
+  const none=applySpotBonus(answer(80,0));
+  assert.deepEqual([none.score,none.grade,none.sentences.length,none.sameSpot.bonus.points],[80,'caution',1,0]);
+  assert.equal(applySpotBonus(answer(80,2,{sameSpot:{state:'off'}})).score,80);
+  assert.equal(applySpotBonus(answer(null,2)).score,null);
 });

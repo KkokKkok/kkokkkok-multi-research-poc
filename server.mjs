@@ -12,7 +12,7 @@ import { personStore,personWorker,checkPerson,CHECK_LIMITS } from './lib/person-
 import { toolsOf } from './lib/answer-place.mjs';
 import { kakao } from './lib/kakao.mjs';
 import { readRequest,estimateFranchises,ESTIMATE_LIMITS } from './lib/franchise-estimate.mjs';
-import { spotStore,pythonMatcher,sameSpotCheck,SPOT_LIMITS } from './lib/same-spot.mjs';
+import { spotStore,pythonMatcher,sameSpotCheck,applySpotBonus,SPOT_LIMITS } from './lib/same-spot.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const lab=resolve(process.env.KKOK_LAB_ROOT||'C:/KKokKKok/KkokKkok-Research-PoC/location-cue-lab');
@@ -116,7 +116,7 @@ async function cumulativeWithSpots(body){
   const photos=body.photos.filter(photo=>Number.isFinite(photo?.lat)&&Number.isFinite(photo?.lon)&&SAFE_ID.test(String(photo.id))&&!gone.has(String(photo.id))).map(photo=>({id:String(photo.id),lat:photo.lat,lon:photo.lon}));
   // An addition: whatever goes wrong here, the score is answered.
   try{result.sameSpot=await sameSpot(photos,result.groups);}catch{result.sameSpot={state:'failed'};}
-  return result;
+  return applySpotBonus(result);
 }
 // Franchise names counted on the map (lib/franchise-estimate.mjs): POST /api/franchise-estimate
 // {area?, places:[{name?, franchises:[...]}], candidates?}. Unlike the cumulative score this asks
